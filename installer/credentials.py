@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
+from ctypes import wintypes
 
 if sys.platform == "win32":
     import pywintypes
     import win32cred
+
+    class NativeCredential(ctypes.Structure):
+        """The Windows CREDENTIALW layout for an opaque credential blob."""
+
+        _fields_ = [
+            ("flags", wintypes.DWORD),
+            ("type", wintypes.DWORD),
+            ("target_name", wintypes.LPWSTR),
+            ("comment", wintypes.LPWSTR),
+            ("last_written", wintypes.FILETIME),
+            ("blob_size", wintypes.DWORD),
+            ("blob", ctypes.c_void_p),
+            ("persist", wintypes.DWORD),
+            ("attribute_count", wintypes.DWORD),
+            ("attributes", ctypes.c_void_p),
+            ("target_alias", wintypes.LPWSTR),
+            ("user_name", wintypes.LPWSTR),
+        ]
 
 SERVICE = "Ceratops Claude Relay"
 ERROR_NOT_FOUND = 1168
@@ -24,15 +44,22 @@ def read_credential(name: str) -> bytes | None:
 
 
 def write_credential(name: str, value: bytes) -> None:
-    win32cred.CredWrite(
-        {
-            "Type": win32cred.CRED_TYPE_GENERIC,
-            "TargetName": f"{name}.{SERVICE}",
-            "UserName": name,
-            "CredentialBlob": value,
-            "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-        }
+    # pywin32's write wrapper encodes its input as Unicode. CredWriteW takes
+    # bytes and a length, preserving entries shared with the older relay.
+    write = ctypes.WinDLL("advapi32", use_last_error=True).CredWriteW
+    write.argtypes = (ctypes.POINTER(NativeCredential), wintypes.DWORD)
+    write.restype = wintypes.BOOL
+    buffer = ctypes.create_string_buffer(value)
+    credential = NativeCredential(
+        type=win32cred.CRED_TYPE_GENERIC,
+        target_name=f"{name}.{SERVICE}",
+        user_name=name,
+        blob_size=len(value),
+        blob=ctypes.addressof(buffer),
+        persist=win32cred.CRED_PERSIST_LOCAL_MACHINE,
     )
+    if not write(ctypes.byref(credential), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def delete_credential(name: str) -> None:
