@@ -26,11 +26,14 @@ function Build-Installer {
     $license = Join-Path $TemporaryRoot 'Node-LICENSE.txt'
     New-Item -ItemType Directory -Force -Path $TemporaryRoot, $ArtifactDirectory | Out-Null
     try {
-        Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/v$nodeVersion/win-x64/node.exe" -OutFile $node
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $node).Hash -ne $nodeDigest) {
+        & curl.exe -fsS "https://nodejs.org/dist/v$nodeVersion/win-x64/node.exe" -o $node
+        if ($LASTEXITCODE) { throw "Downloading the pinned Node.js runtime failed with exit $LASTEXITCODE." }
+        $actualDigest = & node -e "const fs=require('node:fs');const crypto=require('node:crypto');console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" $node
+        if ($LASTEXITCODE -or $actualDigest -ne $nodeDigest) {
             throw "Node.js $nodeVersion differs from the official Windows x64 checksum."
         }
-        Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/nodejs/node/v$nodeVersion/LICENSE" -OutFile $license
+        & curl.exe -fsS "https://raw.githubusercontent.com/nodejs/node/v$nodeVersion/LICENSE" -o $license
+        if ($LASTEXITCODE) { throw "Downloading the Node.js license failed with exit $LASTEXITCODE." }
         $arguments = @("/DBuildVersion=$Version", "/DNodeBinary=$node", "/DNodeLicense=$license",
             "/DAndroidApk=$AndroidApk", "/O$ArtifactDirectory", (Join-Path $PSScriptRoot 'Install-Relay.iss'))
         & $compilerPath @arguments
