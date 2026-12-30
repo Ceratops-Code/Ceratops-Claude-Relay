@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $TemporaryRoot = Join-Path $TemporaryRoot 'installer'
 $androidArtifacts = ($Artifacts | ConvertFrom-Json).'deliverables.packages.android-apk'
-$AndroidApk = $androidArtifacts | Where-Object { $_ -like '*\Ceratops-Claude-Relay.apk' } | Select-Object -First 1
+$AndroidApk = $androidArtifacts | Where-Object { $_ -like '*.apk' } | Select-Object -First 1
 if (!$AndroidApk) { throw 'The SDLC did not supply the accepted Android APK.' }
 $nodeVersion = '26.13.1'
 $nodeDigest = 'f5109dc868ec38703ad8f305e0aceece717cb60d4889873f434017af4e96cccb'
@@ -39,7 +39,7 @@ function Build-Installer {
             "/DAndroidApk=$AndroidApk", "/O$ArtifactDirectory", (Join-Path $PSScriptRoot 'Install-Relay.iss'))
         & $compilerPath @arguments
         if ($LASTEXITCODE) { throw "$compilerPath $($arguments -join ' ') exited $LASTEXITCODE." }
-        $output = 'Ceratops-Claude-Relay-Setup.exe'
+        $output = "Ceratops-Claude-Relay-Setup-$Version.exe"
         @{
             schema = 'ceratops-builder-output'
             status = 'passed'

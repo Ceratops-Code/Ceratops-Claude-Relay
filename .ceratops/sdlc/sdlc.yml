@@ -217,7 +217,7 @@ deliverables:
       artifact:
         type: android-apk
         output-directory: .dist
-        filename-pattern: Ceratops-Claude-Relay.apk
+        filename-pattern: Ceratops-Claude-Relay-*.apk
       actions:
         pre-build-checks:
           check-groups:
@@ -243,7 +243,7 @@ deliverables:
           parameters: [version, artifact_directory]
           result-schema: ceratops-builder-output
           steps:
-            - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}', '{build_receipt}']
+            - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}', '{build_receipt}', '{version}']
     windows-installer:
       root-dir: installer
       version:
@@ -253,7 +253,7 @@ deliverables:
       artifact:
         type: windows-installer
         output-directory: .dist
-        filename-pattern: Ceratops-Claude-Relay-Setup.exe
+        filename-pattern: Ceratops-Claude-Relay-Setup-*.exe
       actions:
         pre-build-checks:
           check-groups:

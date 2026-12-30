@@ -6,7 +6,7 @@ access for Claude model requests.
 
 ## Install and pair
 
-1. Run `Ceratops-Claude-Relay-Setup.exe` on Windows x64. It installs the relay,
+1. Run `Ceratops-Claude-Relay-Setup-<version>.exe` on Windows x64. It installs
    the Node.js runtime and the Android APK under Program Files. The installer
    downloads Claude Code from Anthropic if needed.
 2. Sign in to Claude Code on the PC with `claude auth login`.
