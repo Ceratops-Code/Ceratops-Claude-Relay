@@ -35,13 +35,15 @@ function Build-Installer {
             "/DAndroidApk=$AndroidApk", "/O$ArtifactDirectory", (Join-Path $PSScriptRoot 'Install-Relay.iss'))
         & $compilerPath @arguments
         if ($LASTEXITCODE) { throw "$compilerPath $($arguments -join ' ') exited $LASTEXITCODE." }
-        $output = Join-Path $ArtifactDirectory 'Ceratops-Claude-Relay-Setup.exe'
+        $output = 'Ceratops-Claude-Relay-Setup.exe'
         @{
             schema = 'ceratops-builder-output'
             status = 'passed'
             installationArtifactPath = $output
-            artifacts = @($output)
-        } | ConvertTo-Json -Compress | Set-Content -LiteralPath $BuildReceipt -Encoding utf8
+            artifacts = @(@{type = 'windows-installer'; path = $output})
+        } | ConvertTo-Json -Compress | ForEach-Object {
+            [IO.File]::WriteAllText($BuildReceipt, $_, [Text.UTF8Encoding]::new($false))
+        }
         'OK'
     } finally {
         foreach ($ownedFile in @($node, $license)) {

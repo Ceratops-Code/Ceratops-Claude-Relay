@@ -26,4 +26,4 @@ move /y "%scratch%\signed.apk" "%output%\Ceratops-Claude-Relay.apk" || exit /b 1
 rmdir /s /q "%scratch%\classes" || exit /b 1
 del "%scratch%\app.jar" "%scratch%\base.apk" "%scratch%\aligned.apk" "%scratch%\classes.dex" "%scratch%\zxing.jar" || exit /b 1
 rmdir "%scratch%" || exit /b 1
-node -e "const fs=require('node:fs');const [apk,receipt]=process.argv.slice(1);fs.writeFileSync(receipt,JSON.stringify({schema:'ceratops-builder-output',status:'passed',installationArtifactPath:apk,artifacts:[apk]}))" "%output%\Ceratops-Claude-Relay.apk" "%~f3"
+node -e "const fs=require('node:fs');const path='Ceratops-Claude-Relay.apk';fs.writeFileSync(process.argv[1],JSON.stringify({schema:'ceratops-builder-output',status:'passed',installationArtifactPath:path,artifacts:[{path,type:'android-apk'}]}))" "%~f3"
