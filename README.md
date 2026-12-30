@@ -98,7 +98,8 @@ after the HTTPS server has loaded them.
 
 After the release source reaches GitHub `main`, stage the accepted Windows
 installer and signed Android APK in a GitHub draft for the Windows version.
-Use the exact source commit as the draft target. Run **Release** from
+Confirm **Enable release immutability** in the repository settings and use
+the exact source commit as the draft target. Run **Release** from
 `main` with that commit and version. The workflow checks the repository
 on Ubuntu and matches both staged files to their build receipts before it
 publishes the release with the check summary.
