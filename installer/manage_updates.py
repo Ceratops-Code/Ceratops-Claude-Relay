@@ -9,8 +9,9 @@ import re
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from functools import partial
-from typing import Any, TypedDict
+from typing import TypedDict
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -47,7 +48,7 @@ class RelayUpdates:
         self.requested = threading.Event()
         self.declined: str | None = None
 
-    def run(self, icon: Any) -> None:
+    def run(self, notify: Callable[[str], None]) -> None:
         manual = False
         while not self.stop.is_set():
             consented = False
@@ -73,13 +74,13 @@ class RelayUpdates:
                 if update is None:
                     self.trace.event("update.current")
                     if manual:
-                        icon.notify(f"Ceratops Claude Relay {self.version} is up to date.")
+                        notify(f"Ceratops Claude Relay {self.version} is up to date.")
                 elif manual or self.declined != update["version"]:
                     self.trace.event("update.offered", manual=manual)
                     consented = not self.stop.is_set() and self.show_update(update)
                     if consented:
                         self.trace.event("update.accepted")
-                        icon.notify(f"Downloading Windows relay {update['version']}.")
+                        notify(f"Downloading Windows relay {update['version']}.")
                         path = self.download_installer(update)
                         self.launch_installer(path)
                         return
@@ -88,11 +89,11 @@ class RelayUpdates:
             except Exception as error:
                 self.trace.failure("update.failed", error)
                 if manual or consented:
-                    icon.notify("The update could not be completed. Try Check for updates again.")
+                    notify("The update could not be completed. Try Check for updates again.")
             manual = self.requested.wait(CHECK_INTERVAL)
             self.requested.clear()
 
-    def check(self, _icon: Any, _item: Any) -> None:
+    def check(self) -> None:
         self.requested.set()
 
     def find_update(self, release: object) -> ReleaseInstaller | None:

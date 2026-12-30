@@ -5,8 +5,7 @@ requires-python = ">=3.14,<3.15"
 dependencies = [
     "claude-agent-sdk",
     "cryptography",
-    "pillow; sys_platform == 'win32'",
-    "pystray; sys_platform == 'win32'",
+    "lightpytray; sys_platform == 'win32'",
     "pywin32; sys_platform == 'win32'",
     "qrcode",
     "starlette",
@@ -23,4 +22,4 @@ package = false
 members = []
 
 [tool.ceratops]
-release-version = "0.1.5"
+release-version = "0.1.7"

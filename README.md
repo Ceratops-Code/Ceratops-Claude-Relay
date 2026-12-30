@@ -41,9 +41,10 @@ relay replaces its certificate and pairing if the PC's IP address changes.
 ## Diagnose a connection problem
 
 Right-click Ceratops Claude Relay in the Windows system tray and turn on
-**Diagnostic tracing**. This starts tracing immediately and saves the
+**Enable diagnostic tracing**. This starts tracing immediately and saves the
 setting for your next launch. Enable it before reproducing a startup issue.
-Select **Open trace folder** to find the logs and turn tracing off when done.
+Select **Open trace folder** to find the logs and **Disable diagnostic tracing**
+when done.
 
 The relay owns the `relay.log` group under
 `%LOCALAPPDATA%\Ceratops Claude Relay\trace`. It creates the folder on the
