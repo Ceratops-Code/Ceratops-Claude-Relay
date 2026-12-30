@@ -292,7 +292,7 @@ deliverables:
               requires:
                 tools: [uv]
               steps:
-                - run: [uv, run, --project, installer, --locked, python, -B, -c, "import sys; sys.path.insert(0, 'installer'); from relay import start_relay"]
+                - run: [uv, run, --project, installer, --locked, python, -B, -c, "import sys; sys.path.insert(0, 'installer'); from start_relay import main; from relay import start_relay"]
             tests:
               requires:
                 tools: [uv]

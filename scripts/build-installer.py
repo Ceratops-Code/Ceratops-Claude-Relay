@@ -31,11 +31,13 @@ def package_relay(scratch: pathlib.Path) -> pathlib.Path:
         "--hidden-import", "win32timezone",
         "--recursive-copy-metadata", "claude-agent-sdk",
         "--copy-metadata", "cryptography",
+        "--copy-metadata", "pillow",
+        "--copy-metadata", "pystray",
         "--copy-metadata", "pywin32",
         "--copy-metadata", "qrcode",
         "--copy-metadata", "uvicorn",
         "--copy-metadata", "pyinstaller",
-        str(INSTALLER / "relay.py"),
+        str(INSTALLER / "start_relay.py"),
     ]
     result = subprocess.run(
         command, cwd=INSTALLER,

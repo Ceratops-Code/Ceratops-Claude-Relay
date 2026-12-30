@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import time
 from contextlib import aclosing
+from functools import partial
 from typing import Any
 
 from claude_agent_sdk import (
@@ -17,6 +19,7 @@ from claude_agent_sdk import (
     list_sessions,
     query,
 )
+from record_trace import RelayTrace
 
 
 def list_local_projects() -> list[str]:
@@ -70,13 +73,17 @@ async def run_local_turn(
     execution: dict[str, Any],
 ) -> None:
     """Stream one turn and close the SDK process when the relay cancels its worker."""
+    options_overrides = execution.copy()
+    trace = options_overrides.pop("trace", None) or RelayTrace(None)
+    request = options_overrides.pop("trace_request", None)
     options: dict[str, Any] = {
         "cwd": session["project"],
         "cli_path": pathlib.Path.home() / ".local" / "bin" / "claude.exe",
         "permission_mode": "default",
         "setting_sources": ["user", "project", "local"],
         "include_partial_messages": True,
-        **execution,
+        "stderr": partial(record_cli_stderr, trace=trace, request=request),
+        **options_overrides,
         "can_use_tool": ask,
         "resume" if resume else "session_id": session["id"],
     }
@@ -86,9 +93,15 @@ async def run_local_turn(
         yield {"type": "user", "message": {"role": "user", "content": prompt}}
 
     streamed = False
+    started = time.monotonic()
+    received = 0
+    trace.event("claude.launch", request=request, resumed=resume, custom_cli=options["cli_path"] is not None)
     try:
         async with aclosing(query(prompt=prompt_stream(), options=ClaudeAgentOptions(**options))) as result:
             async for item in result:
+                received += 1
+                if received == 1:
+                    trace.event("claude.first_event", request=request, duration_ms=round((time.monotonic() - started) * 1000))
                 if isinstance(item, StreamEvent) and not item.parent_tool_use_id:
                     delta = item.event.get("delta", {})
                     if item.event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
@@ -103,12 +116,34 @@ async def run_local_turn(
                                 events.put_nowait({"type": "text", "text": block.text})
                     streamed = False
                 elif isinstance(item, ResultMessage):
+                    trace.event("claude.result", request=request, succeeded=not item.is_error)
                     if item.is_error:
                         raise RuntimeError("Claude Code could not finish. Check sign-in and project access.")
                     events.put_nowait({"type": "done"})
                     return
         raise RuntimeError("Claude Code stopped before returning a result.")
+    except asyncio.CancelledError:
+        trace.event("claude.cancelled", request=request)
+        raise
     except Exception as error:
+        trace.failure("claude.failed", error, request=request)
         events.put_nowait({"type": "error", "message": str(error)})
     finally:
+        trace.event(
+            "claude.closed", request=request, events=received,
+            duration_ms=round((time.monotonic() - started) * 1000),
+        )
         events.put_nowait(None)
+
+
+def record_cli_stderr(line: str, *, trace: RelayTrace, request: int | None) -> None:
+    """Classify known failure signals in CLI output without storing the line."""
+    if not trace.enabled:
+        return
+    lowered = line.lower()
+    trace.event(
+        "claude.stderr", request=request, characters=len(line),
+        authentication=any(signal in lowered for signal in ("401", "403", "not logged in", "authentication")),
+        connection=any(signal in lowered for signal in ("econnrefused", "econnreset", "timed out", "certificate")),
+        rate_limit=any(signal in lowered for signal in ("429", "rate limit")),
+    )

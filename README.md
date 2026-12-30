@@ -19,7 +19,8 @@ access for Claude model requests.
 
 The installer registers an inbound firewall rule for the installed relay
 executable on TCP 8443, limited to the local subnet. The uninstaller removes
-the rule and shortcuts. Keep the relay window open while using the app.
+the rule and shortcuts. The relay runs under your Windows account while its
+window is open. You can stop it from the system tray.
 
 ## Sessions and credentials
 
@@ -36,6 +37,22 @@ stores the token in Android private app storage. **Unpair** revokes the token.
 If the phone is lost, stop the relay and remove its paired-device entry in
 Windows Credential Manager. Restart the relay to get a new QR code. The
 relay replaces its certificate and pairing if the PC's IP address changes.
+
+## Diagnose a connection problem
+
+Right-click Ceratops Claude Relay in the Windows system tray and turn on
+**Diagnostic tracing**. This starts tracing immediately and saves the
+setting for your next launch. Enable it before reproducing a startup issue.
+Select **Open trace folder** to find the logs and turn tracing off when done.
+
+The relay owns the `relay.log` group under
+`%LOCALAPPDATA%\Ceratops Claude Relay\trace`. It creates the folder on the
+first traced event. It retains three files of up to 4 MiB each, rotating
+and retiring the oldest as it writes. Turning tracing off preserves the
+existing files for review. The files include the selected LAN address,
+operation timings and results. They omit prompts, replies, tool inputs,
+project paths and credentials. Connections dropped before the relay receives
+them can leave no entry.
 
 ## Build and test
 

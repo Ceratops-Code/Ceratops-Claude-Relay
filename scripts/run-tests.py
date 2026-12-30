@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -48,6 +49,7 @@ import time
 from types import SimpleNamespace
 from relay import start_relay
 import local_sessions
+from record_trace import RelayTrace
 
 state = pathlib.Path(os.environ['CERATOPS_TEST_STATE'])
 project = os.environ['CERATOPS_TEST_PROJECT']
@@ -74,6 +76,9 @@ if os.environ.get('CERATOPS_TEST_SCRIPTED_TURN'):
         ],
         run_local_turn=scripted_turn,
     )
+trace = RelayTrace(state / 'trace')
+if os.environ.get('CERATOPS_TEST_TRACE'):
+    trace.set_enabled(True)
 
 # EOF terminates this disposable test child even if its event loop stalls.
 threading.Thread(target=lambda: sys.stdin.read() and None or os._exit(0), daemon=True).start()
@@ -82,6 +87,7 @@ asyncio.run(start_relay(
     execution={'cli_path': None, 'env': dict(os.environ), 'setting_sources': [], 'tools': []},
     provider=provider, show=lambda pairing: print(json.dumps(pairing), flush=True),
     clock=lambda: time.monotonic() + (301 if (state / 'expire').exists() else 0),
+    trace=trace,
 ))
 """
 
@@ -168,7 +174,7 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
 @contextmanager
 def start_test_relay(
     scratch: pathlib.Path, *, reject: bool = False,
-    provision: bool = True, scripted: bool = False,
+    provision: bool = True, scripted: bool = False, trace_enabled: bool = False,
 ) -> Iterator[tuple[http.client.HTTPSConnection, dict[str, str], pathlib.Path, dict[str, Any]]]:
     """Start the relay on loopback and optionally pair the test HTTPS client."""
     scratch.mkdir(exist_ok=True)
@@ -204,6 +210,10 @@ def start_test_relay(
             environment["CERATOPS_TEST_SCRIPTED_TURN"] = "1"
         else:
             environment.pop("CERATOPS_TEST_SCRIPTED_TURN", None)
+        if trace_enabled:
+            environment["CERATOPS_TEST_TRACE"] = "1"
+        else:
+            environment.pop("CERATOPS_TEST_TRACE", None)
         command = [sys.executable, "-B", "-c", RELAY_ENTRY]
         try:
             with (
@@ -425,6 +435,69 @@ def test_disconnect(scratch: pathlib.Path) -> None:
         assert (state / "idle").exists(), "The relay did not cancel the disconnected worker."
 
 
+def test_trace_toggle(scratch: pathlib.Path) -> None:
+    with patch.object(sys, "path", [str(INSTALLER), *sys.path]):
+        from record_trace import RelayTrace
+
+    trace_file = scratch / "relay.log"
+    with patch("record_trace.MAX_TRACE_SIZE", 850):
+        trace = RelayTrace(scratch)
+        try:
+            trace.event("fixture.inactive")
+            assert not scratch.exists()
+            trace.set_enabled(True)
+            trace.event("fixture.active")
+            trace.set_enabled(False)
+            stopped = trace_file.read_text(encoding="utf-8")
+            trace.event("fixture.inactive")
+            assert trace_file.read_text(encoding="utf-8") == stopped
+            trace.set_enabled(True)
+            for index in range(60):
+                trace.event("fixture.active", index=index)
+        finally:
+            trace.close()
+        trace = RelayTrace(scratch)
+        try:
+            trace.set_enabled(True)
+            trace.event("fixture.reopened")
+        finally:
+            trace.close()
+        assert sorted(path.name for path in scratch.iterdir()) == ["relay.log", "relay.log.1", "relay.log.2"]
+        assert all(path.stat().st_size <= 850 for path in scratch.iterdir())
+        assert "fixture.reopened" in trace_file.read_text(encoding="utf-8")
+
+
+def test_trace_boundaries(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch, trace_enabled=True) as (connection, headers, project, fixture):
+        trace_file = fixture["state"] / "trace" / "relay.log"
+        private_route = "/do-not-record-this-route"
+        connection.request("POST", private_route, "{}", headers)
+        response = connection.getresponse()
+        assert response.status == 404 and response.read()
+        connection.request("POST", "/turn", json.dumps({"project": str(project), "prompt": PROMPT}), headers)
+        response = connection.getresponse()
+        assert response.status == 200 and REPLY.encode() in response.read()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            content = trace_file.read_text(encoding="utf-8")
+            if "turn.stream.closed" in content:
+                break
+            time.sleep(0.02)
+        events = [json.loads(line) for line in content.splitlines()]
+        event_names = {entry["event"] for entry in events}
+        assert {
+            "server.bound", "tls.context.ready", "pair.accepted", "http.unknown.response",
+            "claude.launch", "claude.result", "turn.stream.done", "turn.stream.closed",
+        } <= event_names, event_names
+        assert len({entry["request"] for entry in events if entry["event"] in (
+            "claude.launch", "claude.result", "turn.stream.done", "turn.stream.closed",
+        )}) == 1
+        assert all(value not in content for value in (
+            fixture["key"], fixture["pairing"]["code"], headers["Authorization"],
+            private_route, str(project), PROMPT, REPLY, "PRIVATE KEY",
+        ))
+
+
 def run_tests() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--temporary-root", type=pathlib.Path)
@@ -449,6 +522,7 @@ def run_tests() -> None:
         for test in (
             test_claude_gateway, test_claude_gateway_failure, test_pairing_lifecycle,
             test_certificate_rotation, test_session_scope, test_permissions, test_disconnect,
+            test_trace_toggle, test_trace_boundaries,
         ):
             test(scratch / test.__name__)
             print(f"PASS: {test.__name__}")
