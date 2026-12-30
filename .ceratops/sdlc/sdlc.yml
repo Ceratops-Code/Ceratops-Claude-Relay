@@ -354,5 +354,5 @@ deliverables:
                   finally:
                       process.Close()
                   if code:
-                      raise SystemExit(f"{sys.argv[1]} {flags} exited {code}. stdout: [none]; stderr: [none]")
-                - '{artifact_path}'
+                      raise SystemExit("%s %s exited %d. stdout: [none]; stderr: [none]" % (sys.argv[1], flags, code))
+                - '{{parameters.artifact_path}}'
