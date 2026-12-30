@@ -243,7 +243,7 @@ deliverables:
           parameters: [version, artifact_directory]
           result-schema: ceratops-builder-output
           steps:
-            - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}\android', '{build_receipt}']
+            - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}', '{build_receipt}']
     windows-installer:
       root-dir: installer
       version:
@@ -286,7 +286,7 @@ deliverables:
                 - -ArtifactDirectory
                 - '{artifact_directory}'
                 - -TemporaryRoot
-                - '{temporary_root}/installer'
+                - '{temporary_root}'
                 - -BuildReceipt
                 - '{build_receipt}'
                 - -Artifacts

@@ -7,6 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$TemporaryRoot = Join-Path $TemporaryRoot 'installer'
 $androidArtifacts = ($Artifacts | ConvertFrom-Json).'deliverables.packages.android-apk'
 $AndroidApk = $androidArtifacts | Where-Object { $_ -like '*\Ceratops-Claude-Relay.apk' } | Select-Object -First 1
 if (!$AndroidApk) { throw 'The SDLC did not supply the accepted Android APK.' }
@@ -51,6 +52,9 @@ function Build-Installer {
     } finally {
         foreach ($ownedFile in @($node, $license)) {
             if (Test-Path -LiteralPath $ownedFile) { Remove-Item -LiteralPath $ownedFile }
+        }
+        if (!(Get-ChildItem -LiteralPath $TemporaryRoot -Force)) {
+            Remove-Item -LiteralPath $TemporaryRoot
         }
     }
 }
