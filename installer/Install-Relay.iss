@@ -1,4 +1,4 @@
-#define BuildVersion "0.1.5"
+#define BuildVersion "0.2.0"
 #ifndef RelayBundle
   #error RelayBundle is required
 #endif
