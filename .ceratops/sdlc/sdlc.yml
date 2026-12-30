@@ -25,6 +25,19 @@ repository:
     inno-setup:
       executable: ISCC.exe
       platforms: [windows]
+      version:
+        read:
+          - powershell.exe
+          - -NoProfile
+          - -Command
+          - >-
+            $source = @('[Setup]', 'AppName=Compiler check', 'AppVersion=1',
+            'CreateAppDir=no', 'Uninstallable=no', 'Output=no');
+            $result = $source | & ISCC.exe '/O-' '-';
+            if ($LASTEXITCODE -or !($result -match 'Compiler engine version: Inno Setup')) {
+            throw ($result -join "`n") };
+            ($result -match 'Compiler engine version: Inno Setup' |
+            Select-Object -First 1) -replace '^.*Inno Setup ([0-9.]+).*$', '$1'
   actions:
     bootstrap:
       requires:
