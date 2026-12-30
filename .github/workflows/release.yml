@@ -1,0 +1,196 @@
+name: Release
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final Windows release version
+        required: true
+        type: string
+      source_commit:
+        description: Exact source commit at the tip of main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the requested main source
+        shell: bash
+        env:
+          SOURCE: ${{ inputs.source_commit }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || "$SOURCE" != "$GITHUB_SHA" ]]; then
+            echo "::error::Dispatch Release on main using its exact source commit."
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::Use a final major.minor.patch Windows version."
+            exit 1
+          fi
+
+  release-checks:
+    needs: release-source
+    uses: ./.github/workflows/validate.yml
+
+  publish:
+    needs: release-checks
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match staged installers and record the Ubuntu checks
+        id: files
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          repository = os.environ["GH_REPO"]
+          api = f"repos/{repository}"
+          commit = os.environ["GITHUB_SHA"]
+          run = os.environ["GITHUB_RUN_ID"]
+          tag = f"v{version}"
+          windows_source = Path("installer/Install-Relay.iss").read_text(encoding="utf-8")
+          if not re.search(rf'^#define BuildVersion "{re.escape(version)}"$', windows_source, re.MULTILINE):
+              raise SystemExit("The release version must equal the Windows source version.")
+          configuration = tomllib.loads(Path("installer/pyproject.toml").read_text(encoding="utf-8"))
+          android_version = configuration["tool"]["ceratops"]["release-version"]
+          expected = {}
+          receipts = {}
+          for kind, build_version in (("windows-installer", version), ("android-apk", android_version)):
+              directory = Path(".ceratops/build/members/packages") / kind / build_version
+              receipt = json.loads((directory / "build_receipt.json").read_text(encoding="utf-8"))
+              artifacts = receipt["artifacts"]
+              if receipt["status"] != "passed" or receipt["identity"]["version"] != build_version or len(artifacts) != 1:
+                  raise SystemExit(f"{kind} has no accepted build for {build_version}.")
+              artifact = artifacts[0]
+              expected[artifact["path"]] = (f"sha256:{artifact['sha256']}", artifact["size"])
+              receipts[kind] = receipt
+          android_name = f"Ceratops-Claude-Relay-{android_version}.apk"
+          if set(expected) != {f"Ceratops-Claude-Relay-Setup-{version}.exe", android_name}:
+              raise SystemExit("The build receipts do not name the release installer and APK.")
+          apk_digest = expected[android_name][0]
+          if not any(
+              dependency["storageKey"] == "members/packages/android-apk" and dependency["version"] == android_version
+              and any(
+                  Path(item["path"]).name == android_name and f"sha256:{item['sha256']}" == apk_digest
+                  for item in dependency["artifacts"]
+              )
+              for dependency in receipts["windows-installer"]["dependencies"]
+          ):
+              raise SystemExit("The installer was built with a different APK.")
+
+          immutable = json.loads(subprocess.check_output(["gh", "api", f"{api}/immutable-releases"]))
+          if immutable["enabled"] is not True:
+              raise SystemExit("Enable immutable releases before publishing an automatic update.")
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", f"{api}/releases?per_page=100",
+          ]))
+          matches = [release for page in pages for release in page if release["tag_name"] == tag]
+          if len(matches) != 1:
+              raise SystemExit(f"Stage the accepted installer and APK in a single {tag} draft.")
+          release = matches[0]
+          if release["prerelease"] or release["target_commitish"] != commit:
+              raise SystemExit("The release must be stable and target the exact tested source.")
+          staged = {
+              asset["name"]: (asset["digest"], asset["size"])
+              for asset in release["assets"] if asset["state"] == "uploaded" and asset["name"] != "check_summary.json"
+          }
+          if staged != expected:
+              raise SystemExit("The staged release assets do not match the accepted build receipts.")
+          found_tags = json.loads(subprocess.check_output([
+              "gh", "api", f"{api}/git/matching-refs/tags/{tag}",
+          ]))
+          tag_exists = any(item["ref"] == f"refs/tags/{tag}" for item in found_tags)
+          if tag_exists:
+              tagged = json.loads(subprocess.check_output(["gh", "api", f"{api}/commits/refs/tags/{tag}"]))
+              if tagged["sha"] != commit:
+                  raise SystemExit("The release tag already points to a different commit.")
+          summaries = [
+              asset for asset in release["assets"]
+              if asset["name"] == "check_summary.json" and asset["state"] == "uploaded"
+          ]
+          if not release["draft"]:
+              if not (tag_exists and release["immutable"] and len(summaries) == 1):
+                  raise SystemExit("The published release lacks the expected tag or qualification evidence.")
+              print(release["html_url"])
+              raise SystemExit(0)
+
+          jobs = json.loads(subprocess.check_output([
+              "gh", "api", f"{api}/actions/runs/{run}/jobs?per_page=100",
+          ]))["jobs"]
+          qualified = [
+              job for job in jobs
+              if job["name"].endswith("/ validate-repository") and job["conclusion"] == "success"
+          ]
+          if len(qualified) != 1:
+              raise SystemExit("Actions did not report a successful Ubuntu repository check job.")
+          job = qualified[0]
+          passed = [
+              step for step in job["steps"] if step["conclusion"] == "success"
+          ]
+          required = {"Relay tests", "source-npm-markdown-lint", "source-ruff", "source-mypy", "source-actionlint"}
+          if not required <= {step["name"] for step in passed}:
+              raise SystemExit("The Ubuntu job is missing a passing repository check.")
+          summary = {
+              "schema": "ceratops-relay-release-checks.v1",
+              "source_commit": commit,
+              "version": version,
+              "checks": [step for step in passed if step["name"] in required],
+              "job_url": job["html_url"],
+              "platform": "ubuntu",
+              "assets": {name: {"digest": info[0], "size": info[1]} for name, info in expected.items()},
+          }
+          Path(".ceratops/check_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write("draft=true\n")
+              output.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
+          PY
+      - name: Retain the check summary
+        if: steps.files.outputs.draft == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-check-summary
+          path: .ceratops/check_summary.json
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 7
+      - name: Publish the tested draft
+        if: steps.files.outputs.draft == 'true'
+        env:
+          TAG_EXISTS: ${{ steps.files.outputs.tag_exists }}
+        shell: bash
+        run: |
+          tag="v$VERSION"
+          if [[ "$TAG_EXISTS" != true ]]; then
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          fi
+          gh release upload "$tag" .ceratops/check_summary.json --clobber
+          gh release edit "$tag" --draft=false --latest

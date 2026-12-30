@@ -7,19 +7,23 @@ updates:
     interval: cron
     cronjob: 0 6 * * *
     timezone: Asia/Jerusalem
-  groups: &id001
+  groups:
     compatible-updates:
       update-types:
       - minor
       - patch
-- package-ecosystem: npm
+- package-ecosystem: uv
   directory: /installer
   target-branch: integ
   schedule:
     interval: cron
     cronjob: 0 6 * * *
     timezone: Asia/Jerusalem
-  groups: *id001
+  groups:
+    compatible-updates:
+      update-types:
+      - minor
+      - patch
 - package-ecosystem: uv
   directory: /scripts
   target-branch: integ
@@ -27,7 +31,11 @@ updates:
     interval: cron
     cronjob: 0 6 * * *
     timezone: Asia/Jerusalem
-  groups: *id001
+  groups:
+    compatible-updates:
+      update-types:
+      - minor
+      - patch
 - package-ecosystem: github-actions
   directory: /
   schedule:
@@ -35,4 +43,8 @@ updates:
     cronjob: 0 6 * * *
     timezone: Asia/Jerusalem
   target-branch: integ
-  groups: *id001
+  groups:
+    compatible-updates:
+      update-types:
+      - minor
+      - patch

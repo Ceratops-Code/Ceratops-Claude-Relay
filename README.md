@@ -7,7 +7,7 @@ access for Claude model requests.
 ## Install and pair
 
 1. Run `Ceratops-Claude-Relay-Setup-<version>.exe` on Windows x64. It installs
-   the Node.js runtime and the Android APK under Program Files. The installer
+   the Python relay and the Android APK under Program Files. The installer
    downloads Claude Code from Anthropic if needed.
 2. Sign in to Claude Code on the PC with `claude auth login`.
 3. Open **Ceratops Claude Relay** from the desktop. It selects the LAN address
@@ -19,7 +19,8 @@ access for Claude model requests.
 
 The installer registers an inbound firewall rule for the installed relay
 executable on TCP 8443, limited to the local subnet. The uninstaller removes
-the rule and shortcuts. Keep the relay window open while using the app.
+the rule and shortcuts. The relay runs under your Windows account while its
+window is open. You can stop it from the system tray.
 
 ## Sessions and credentials
 
@@ -37,23 +38,70 @@ If the phone is lost, stop the relay and remove its paired-device entry in
 Windows Credential Manager. Restart the relay to get a new QR code. The
 relay replaces its certificate and pairing if the PC's IP address changes.
 
+## Diagnose a connection problem
+
+Right-click Ceratops Claude Relay in the Windows system tray and turn on
+**Diagnostic tracing**. This starts tracing immediately and saves the
+setting for your next launch. Enable it before reproducing a startup issue.
+Select **Open trace folder** to find the logs and turn tracing off when done.
+
+The relay owns the `relay.log` group under
+`%LOCALAPPDATA%\Ceratops Claude Relay\trace`. It creates the folder on the
+first traced event. It retains three files of up to 4 MiB each, rotating
+and retiring the oldest as it writes. Turning tracing off preserves the
+existing files for review. The files include the selected LAN address,
+operation timings and results. They omit prompts, replies, tool inputs,
+project paths and credentials. Connections dropped before the relay receives
+them can leave no entry.
+
+## Update the Windows relay
+
+The tray menu shows the installed version. **Check for updates** checks GitHub
+immediately. The relay also checks when it starts and hourly while it runs.
+The update window shows both versions and the direct download URL, which you
+can open or copy. **Decline** skips that version until the relay restarts or
+you check manually. **Install** downloads the official installer, checks its
+SHA-256 checksum, and opens Windows Setup. Setup can ask for administrator
+approval and starts the relay again after installation.
+
+The updater owns the staged installer and interrupted download in
+`%LOCALAPPDATA%\Ceratops Claude Relay\updates`. It removes stale downloads
+on startup and before each check. The APK is a separate download on the
+same GitHub release and keeps its own Android version.
+
 ## Build and test
 
 The Ceratops SDLC declares the build order and prerequisites. The Windows
 installer consumes the signed Android APK produced by the Android build.
 
-- Build on Windows x64 with Node.js, npm and Inno Setup 6 on PATH.
+- Build on Windows x64 with uv and Inno Setup 6 on PATH. The installer
+  packages Python and the relay's locked dependencies.
 - Use JDK 17, Android SDK platform 36 and build tools 36.0.0. Set
-  `ANDROID_HOME` to the SDK directory. Use ADB for connected-phone checks.
+  `ANDROID_HOME` to the SDK directory. Use ADB and the Android emulator
+  for Android UI checks.
 - The release builder needs the project's Android signing credentials in
   Windows Credential Manager. Build tooling materializes the keystore in the
   allocated build directory during signing and deletes it afterward.
-- Use `npm --prefix installer test` for the local loopback tests. They simulate
-  Claude turns and use temporary identities rather than your credentials.
+- Run `uv run --project installer --locked python -B scripts/run-tests.py` for
+  the complete PC relay test suite. The tests use temporary credentials.
+  The model API fixture runs in Python on loopback. It sends scripted
+  responses to the real Claude Code process without a Claude account,
+  external model service, Android device or APK.
 
-The SDLC owns accepted artifacts and build receipts. The build removes Node
-download and Android compiler intermediates from its allocated temporary
-directory. npm owns the two project dependency directories, both ignored by Git.
+The SDLC owns accepted artifacts and build receipts. The Python builders
+remove packaging and Android compiler intermediates from the allocated
+temporary directory. The relay loads Windows TLS credentials through a
+temporary directory in the user's app data and removes the PEM files
+after the HTTPS server has loaded them.
+
+## Publish a release
+
+After the release source reaches GitHub `main`, stage the accepted Windows
+installer and signed Android APK in a GitHub draft for the Windows version.
+Use the exact source commit as the draft target. Run **Release** from
+`main` with that commit and version. The workflow checks the repository
+on Ubuntu and matches both staged files to their build receipts before it
+publishes the release with the check summary.
 
 ## License
 

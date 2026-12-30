@@ -1,0 +1,26 @@
+[project]
+name = "ceratops-claude-relay"
+version = "0.0.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "claude-agent-sdk",
+    "cryptography",
+    "pillow; sys_platform == 'win32'",
+    "pystray; sys_platform == 'win32'",
+    "pywin32; sys_platform == 'win32'",
+    "qrcode",
+    "starlette",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = ["pyinstaller; sys_platform == 'win32'"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = []
+
+[tool.ceratops]
+release-version = "0.1.5"

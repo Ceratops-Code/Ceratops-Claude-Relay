@@ -8,9 +8,6 @@ repository:
       executable: node
     npm:
       executable: npm
-    powershell:
-      executable: powershell.exe
-      platforms: [windows]
     jdk:
       executable: javac.exe
       platforms: [windows]
@@ -20,6 +17,9 @@ repository:
     adb:
       executable: adb.exe
       platforms: [windows]
+    emulator:
+      executable: emulator.exe
+      platforms: [windows]
     claude-code:
       executable: claude
     inno-setup:
@@ -27,17 +27,19 @@ repository:
       platforms: [windows]
       version:
         read:
-          - powershell.exe
-          - -NoProfile
-          - -Command
-          - >-
-            $source = @('[Setup]', 'AppName=Compiler check', 'AppVersion=1',
-            'CreateAppDir=no', 'Uninstallable=no', 'Output=no');
-            $result = $source | & ISCC.exe '/O-' '-';
-            if ($LASTEXITCODE -or !($result -match 'Compiler engine version: Inno Setup')) {
-            throw ($result -join "`n") };
-            ($result -match 'Compiler engine version: Inno Setup' |
-            Select-Object -First 1) -replace '^.*Inno Setup ([0-9.]+).*$', '$1'
+          - '{python}'
+          - -c
+          - |
+            import re
+            import shutil
+            import subprocess
+            compiler = shutil.which("ISCC.exe")
+            source = "[Setup]\nAppName=Compiler check\nAppVersion=1\nCreateAppDir=no\nUninstallable=no\nOutput=no\n"
+            result = subprocess.run([compiler, "/O-", "-"], input=source, capture_output=True, text=True)
+            match = re.search(r"Compiler engine version: Inno Setup ([0-9.]+)", result.stdout)
+            if result.returncode or not match:
+                raise SystemExit(f"{compiler} /O- - exited {result.returncode}\n{result.stdout}\n{result.stderr}")
+            print(match[1])
   actions:
     bootstrap:
       requires:
@@ -66,20 +68,7 @@ repository:
             - --prefix
             - scripts
             - ci
-        - run:
-            - uv
-            - run
-            - --project
-            - scripts
-            - --locked
-            - python
-            - -c
-            - import shutil, subprocess, sys; tool = shutil.which(sys.argv[1]); sys.exit(subprocess.call([tool,
-              *sys.argv[2:]]) if tool else f'{sys.argv[1]} is not on PATH')
-            - npm
-            - --prefix
-            - installer
-            - ci
+        - run: [uv, sync, --project, installer, --locked]
     pre-build-checks:
       check-groups:
         source-npm-markdown-lint:
@@ -202,21 +191,22 @@ repository:
               - uv
         tests:
           requires:
-            tools: [node, npm]
+            tools: [uv]
           steps:
-            - run: [npm, --prefix, installer, test]
+            - run: [uv, run, --project, installer, --locked, python, -B, scripts/run-tests.py, --temporary-root, '{temporary_root}']
 deliverables:
   packages:
     android-apk:
       root-dir: android
       additional-source-files:
         - LICENSE
-        - installer/credentials.mjs
-        - installer/package.json
-        - installer/package-lock.json
+        - scripts/build-apk.py
+        - installer/credentials.py
+        - installer/pyproject.toml
+        - installer/uv.lock
       version:
-        file: installer/package.json
-        field: version
+        file: installer/pyproject.toml
+        field: tool.ceratops.release-version
       build-after: []
       artifact:
         type: android-apk
@@ -227,33 +217,69 @@ deliverables:
           check-groups:
             source:
               requires:
-                tools: [powershell, jdk, android-sdk]
+                tools: [uv, jdk, android-sdk]
               steps:
                 - run:
-                    - powershell.exe
-                    - -NoProfile
-                    - -Command
+                    - uv
+                    - run
+                    - --project
+                    - installer
+                    - --locked
+                    - python
+                    - -c
                     - >-
-                      if (!(Test-Path "$env:ANDROID_HOME/platforms/android-36/android.jar") -or
-                      !(Test-Path "$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat")) {
-                      throw 'Install Android platform 36 and build tools 36.0.0.' }
+                      import os, sys; from pathlib import Path;
+                      root = Path(os.environ["ANDROID_HOME"]);
+                      sys.exit(0 if (root / "platforms/android-36/android.jar").is_file() and
+                      (root / "build-tools/36.0.0/lib/apksigner.jar").is_file()
+                      else "Install Android platform 36 and build tools 36.0.0.")
             tests:
               requires:
                 tools: []
-              no-op: Phone pairing requires a connected Android device and a signed-in Claude account.
+              no-op: Android UI checks require the APK and run in the Android emulator after building.
         build:
           requires:
-            tools: [node, powershell, jdk, android-sdk]
+            tools: [uv, jdk, android-sdk]
           parameters: [version, artifact_directory]
           result-schema: ceratops-builder-output
           steps:
-            - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}', '{build_receipt}', '{version}']
+            - run: [uv, run, --project, installer, --locked, python, -B, scripts/build-apk.py, --version, '{version}', --artifact-directory, '{artifact_directory}', --temporary-root, '{temporary_root}', --build-receipt, '{build_receipt}']
     windows-installer:
       root-dir: installer
-      additional-source-files: [LICENSE]
+      additional-source-files: [LICENSE, scripts/build-installer.py]
       version:
-        file: installer/package.json
-        field: version
+        read:
+          - '{python}'
+          - -c
+          - |
+            import re
+            from pathlib import Path
+            source = Path("installer/Install-Relay.iss").read_text(encoding="utf-8")
+            version = re.search(r'^#define BuildVersion "(\d+\.\d+\.\d+)"$', source, re.MULTILINE)
+            if version is None:
+                raise SystemExit("The Windows installer version is missing.")
+            print(version[1])
+        write:
+          - '{python}'
+          - -c
+          - |
+            import re, sys
+            from pathlib import Path
+            path = Path("installer/Install-Relay.iss")
+            source = path.read_bytes()
+            version = sys.argv[1].encode("ascii")
+            if re.fullmatch(rb"\d+\.\d+\.\d+", version) is None:
+                raise SystemExit("The Windows installer version must be numeric semver.")
+            updated, count = re.subn(
+                rb'(?m)^#define BuildVersion "\d+\.\d+\.\d+"(?=\r?$)',
+                b'#define BuildVersion "' + version + b'"', source,
+            )
+            if count != 1:
+                raise SystemExit("Expected exactly one Windows installer version.")
+            if updated != source:
+                path.write_bytes(updated)
+          - '{version}'
+        files: [installer/Install-Relay.iss]
       build-after: [deliverables.packages.android-apk]
       artifact:
         type: windows-installer
@@ -264,35 +290,69 @@ deliverables:
           check-groups:
             source:
               requires:
-                tools: [node]
+                tools: [uv]
               steps:
-                - run: [node, --check, installer/relay.mjs]
+                - run: [uv, run, --project, installer, --locked, python, -B, -c, "import sys; sys.path.insert(0, 'installer'); from start_relay import main; from relay import start_relay"]
             tests:
               requires:
-                tools: [node, npm]
+                tools: [uv]
               steps:
-                - run: [npm, --prefix, installer, test]
+                - run: [uv, run, --project, installer, --locked, python, -B, scripts/run-tests.py, --temporary-root, '{temporary_root}']
         build:
           requires:
-            tools: [powershell, inno-setup, node, npm]
+            tools: [uv, inno-setup]
           parameters: [version, artifact_directory]
           uses-artifacts: [deliverables.packages.android-apk]
           result-schema: ceratops-builder-output
           steps:
             - run:
-                - powershell.exe
-                - -NoProfile
-                - -ExecutionPolicy
-                - Bypass
-                - -File
-                - installer/Build-Installer.ps1
-                - -Version
+                - uv
+                - run
+                - --project
+                - installer
+                - --locked
+                - python
+                - -B
+                - scripts/build-installer.py
+                - --version
                 - '{version}'
-                - -ArtifactDirectory
+                - --artifact-directory
                 - '{artifact_directory}'
-                - -TemporaryRoot
+                - --temporary-root
                 - '{temporary_root}'
-                - -BuildReceipt
+                - --build-receipt
                 - '{build_receipt}'
-                - -Artifacts
+                - --artifacts
                 - '{artifacts}'
+        deploy:
+          requires:
+            tools: [uv]
+          parameters: [version, artifact_path]
+          steps:
+            - run:
+                - uv
+                - run
+                - --project
+                - installer
+                - --locked
+                - python
+                - -B
+                - -c
+                - |
+                  import sys
+                  import win32event, win32process
+                  from win32com.shell import shell, shellcon
+                  flags = "/VERYSILENT /NORESTART /RESTARTRELAY /SP-"
+                  launch = shell.ShellExecuteEx(
+                      fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | shellcon.SEE_MASK_FLAG_DDEWAIT,
+                      lpVerb="open", lpFile=sys.argv[1], lpParameters=flags, nShow=1,
+                  )
+                  process = launch["hProcess"]
+                  try:
+                      win32event.WaitForSingleObject(process, win32event.INFINITE)
+                      code = win32process.GetExitCodeProcess(process)
+                  finally:
+                      process.Close()
+                  if code:
+                      raise SystemExit("%s %s exited %d. stdout: [none]; stderr: [none]" % (sys.argv[1], flags, code))
+                - '{{parameters.artifact_path}}'
