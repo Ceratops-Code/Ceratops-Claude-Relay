@@ -1,8 +1,6 @@
 name: Validate
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main, integ]
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -11,18 +9,29 @@ permissions:
   contents: read
 
 jobs:
-  repository-checks:
-    name: validate-repository
+  release-source:
+    name: validate-release-source
+    if: >-
+      github.base_ref == 'main' &&
+      !contains(fromJSON('["dependabot","dependabot[bot]","renovate","renovate[bot]"]'), github.event.pull_request.user.login)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
     steps:
       - name: Require integ as the source for main
-        if: >-
-          github.event_name == 'pull_request' && github.base_ref == 'main' &&
-          (github.head_ref != 'integ' || github.event.pull_request.head.repo.full_name != github.repository)
+        if: github.head_ref != 'integ' || github.event.pull_request.head.repo.full_name != github.repository
         run: |
           echo "Open release pull requests from this repository's integ branch."
           exit 1
+
+  repository-checks:
+    name: validate-repository
+    if: >-
+      (github.base_ref == 'integ' ||
+      (github.base_ref == 'main' && github.head_ref == 'integ' &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      !contains(fromJSON('["dependabot","dependabot[bot]","renovate","renovate[bot]"]'), github.event.pull_request.user.login)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Begin generated repository steps
