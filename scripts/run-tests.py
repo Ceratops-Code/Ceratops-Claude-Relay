@@ -82,14 +82,16 @@ trace = RelayTrace(state / 'trace')
 if os.environ.get('CERATOPS_TEST_TRACE'):
     trace.set_enabled(True)
 
-# EOF terminates this disposable test child even if its event loop stalls.
-threading.Thread(target=lambda: sys.stdin.read() and None or os._exit(0), daemon=True).start()
+# Close active requests and SDK subprocesses before releasing the fixture paths.
+stop = threading.Event()
+threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
 asyncio.run(start_relay(
     host='127.0.0.1', projects=[project], port=0, directory=state,
     execution={'cli_path': None, 'env': dict(os.environ), 'setting_sources': [], 'tools': []},
     provider=provider, show=lambda pairing: print(json.dumps(pairing), flush=True),
     clock=lambda: time.monotonic() + (301 if (state / 'expire').exists() else 0),
     trace=trace,
+    stop=stop,
 ))
 """
 
@@ -259,7 +261,7 @@ def start_test_relay(
                     child.stdin.close()
                     child.stdin = None
                     try:
-                        output, _ = child.communicate(timeout=8)
+                        output, _ = child.communicate(timeout=15)
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.communicate()
