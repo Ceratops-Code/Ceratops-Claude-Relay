@@ -20,54 +20,48 @@ from manage_updates import RelayUpdates
 from record_trace import RelayTrace
 
 APP_NAME = "Ceratops Claude Relay"
-TRACE_MENU_LABEL = "Diagnostic tracing"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{F9EAC467-6C0B-4573-9AE9-45AF64BFBBF0}_is1"
 
 
-def toggle_trace(tray: Any, *, trace: RelayTrace) -> None:
+def set_diagnostic_tracing(trace: RelayTrace, enabled: bool) -> None:
+    import win32api
+
     try:
-        trace.set_enabled(not trace.enabled)
+        if trace.enabled != enabled:
+            trace.set_enabled(enabled)
     except OSError as error:
         trace.failure("trace.setting.failed", error)
-        tray.show_balloon(APP_NAME, "Windows could not save the tracing setting.", no_sound=True)
-    tray.set_menu_item_state(TRACE_MENU_LABEL, checked=trace.enabled)
+        win32api.MessageBox(0, "Windows could not save the tracing setting.", APP_NAME)
+    else:
+        state = "on" if trace.enabled else "off"
+        win32api.MessageBox(0, f"Diagnostic tracing is {state}.", APP_NAME)
 
 
-def open_trace_folder(tray: Any, trace: RelayTrace) -> None:
+def open_trace_folder(trace: RelayTrace) -> None:
+    import win32api
+
     if trace.directory is not None and trace.directory.is_dir():
         os.startfile(trace.directory)
     else:
-        tray.show_balloon(APP_NAME, "Enable tracing to create the trace folder.", no_sound=True)
+        win32api.MessageBox(0, "Enable tracing to create the trace folder.", APP_NAME)
 
 
 def start_tray(trace: RelayTrace, stop: threading.Event, updates: RelayUpdates) -> Any:
     from lightpytray import LightPyTray
 
-    tray = LightPyTray(tooltip=APP_NAME, quit_button=(None, None))
-    notify = partial(tray.show_balloon, APP_NAME, no_sound=True)
-    tray.start()
-    version = f"Version {updates.version}"
     menu = [
-        (version, None),
+        (f"Version {updates.version}", None),
         ("Check for updates", updates.check),
         (None, None),
-        (TRACE_MENU_LABEL, partial(toggle_trace, tray, trace=trace)),
-        ("Open trace folder", partial(open_trace_folder, tray, trace)),
+        ("Enable diagnostic tracing", partial(set_diagnostic_tracing, trace, True)),
+        ("Disable diagnostic tracing", partial(set_diagnostic_tracing, trace, False)),
+        ("Open trace folder", partial(open_trace_folder, trace)),
         ("Exit relay", stop.set),
     ]
-    # The tray library creates its Windows window on a separate message thread.
-    for _ in range(40):
-        try:
-            tray.update_menu(menu)
-            tray.set_menu_item_state(version, enabled=False)
-            tray.set_menu_item_state(TRACE_MENU_LABEL, checked=trace.enabled)
-        except RuntimeError:
-            stop.wait(0.025)
-        else:
-            break
-    else:
-        tray.stop()
-        raise RuntimeError("The Windows tray icon could not start.")
+    # The native window and menu are both created by the library's tray thread.
+    tray = LightPyTray(tooltip=APP_NAME, menu_items=menu, quit_button=(None, None))
+    notify = partial(tray.show_balloon, APP_NAME, no_sound=True)
+    tray.start()
     threading.Thread(target=updates.run, args=(notify,), name="relay-updates", daemon=True).start()
     return tray
 
