@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -403,6 +404,8 @@ async def start_relay(
 
 if __name__ == "__main__":
     try:
+        if isinstance(sys.stdout, io.TextIOWrapper):
+            sys.stdout.reconfigure(encoding="utf-8")
         if sys.argv[1:] == ["--install-claude"]:
             cli = pathlib.Path.home() / ".local" / "bin" / "claude.exe"
             if not cli.is_file():
