@@ -325,6 +325,8 @@ deliverables:
                 - --artifacts
                 - '{artifacts}'
         deploy:
+          requires:
+            tools: [uv]
           parameters: [version, artifact_path]
           steps:
             - run:
