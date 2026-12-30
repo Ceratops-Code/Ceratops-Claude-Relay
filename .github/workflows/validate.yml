@@ -46,7 +46,7 @@ jobs:
       - name: Install relay dependencies
         run: npm --prefix installer ci
       - name: Relay tests
-        run: npm --prefix installer test
+        run: uv run --project scripts --locked python -B scripts/run-tests.py
       - name: source-npm-markdown-lint
         shell: bash
         working-directory: "."

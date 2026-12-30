@@ -202,9 +202,9 @@ repository:
               - uv
         tests:
           requires:
-            tools: [node, npm]
+            tools: [uv, node]
           steps:
-            - run: [npm, --prefix, installer, test]
+            - run: [uv, run, --project, scripts, --locked, python, -B, scripts/run-tests.py, --temporary-root, '{temporary_root}']
 deliverables:
   packages:
     android-apk:
@@ -269,9 +269,9 @@ deliverables:
                 - run: [node, --check, installer/relay.mjs]
             tests:
               requires:
-                tools: [node, npm]
+                tools: [uv, node]
               steps:
-                - run: [npm, --prefix, installer, test]
+                - run: [uv, run, --project, scripts, --locked, python, -B, scripts/run-tests.py, --temporary-root, '{temporary_root}']
         build:
           requires:
             tools: [powershell, inno-setup, node, npm]

@@ -45,7 +45,7 @@ export async function readLocalSession({ id, project }) {
   return messages;
 }
 
-export async function runLocalTurn({ id, project, resume, prompt, controller, emit, requestPermission }) {
+export async function runLocalTurn({ id, project, resume, prompt, controller, emit, requestPermission }, execution = {}) {
   const options = {
     cwd: project,
     pathToClaudeCodeExecutable: join(homedir(), '.local', 'bin', 'claude.exe'),
@@ -54,6 +54,7 @@ export async function runLocalTurn({ id, project, resume, prompt, controller, em
     settingSources: ['user', 'project', 'local'],
     includePartialMessages: true,
     persistSession: true,
+    ...execution,
     canUseTool: requestPermission,
     ...(resume ? { resume: id } : { sessionId: id })
   };

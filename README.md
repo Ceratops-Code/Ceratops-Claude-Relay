@@ -48,8 +48,11 @@ installer consumes the signed Android APK produced by the Android build.
 - The release builder needs the project's Android signing credentials in
   Windows Credential Manager. Build tooling materializes the keystore in the
   allocated build directory during signing and deletes it afterward.
-- Use `npm --prefix installer test` for the local loopback tests. They simulate
-  Claude turns and use temporary identities rather than your credentials.
+- Run `uv run --project scripts --locked python -B scripts/run-tests.py` for
+  the complete PC relay test suite. The tests use temporary credentials.
+  The model API fixture runs in Python on loopback. It sends scripted
+  responses to the real Claude Code process without a Claude account,
+  external model service, Android device or APK.
 
 The SDLC owns accepted artifacts and build receipts. The build removes Node
 download and Android compiler intermediates from its allocated temporary

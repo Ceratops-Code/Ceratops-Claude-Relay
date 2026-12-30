@@ -10,8 +10,9 @@ import { startRelay, loadOrCreateCertificate } from './relay.mjs';
 import { listLocalSessions } from './local.mjs';
 
 const fixture = async (t, provider) => {
-  await mkdir('.tmp', { recursive: true });
-  const dir = await mkdtemp('.tmp/relay-test-');
+  const temporaryRoot = process.env.CERATOPS_RELAY_TEST_ROOT || '.tmp';
+  await mkdir(temporaryRoot, { recursive: true });
+  const dir = await mkdtemp(join(temporaryRoot, 'relay-test-'));
   const project = await realpath(dir);
   let qr, server, token, cert;
   let time = 0;
