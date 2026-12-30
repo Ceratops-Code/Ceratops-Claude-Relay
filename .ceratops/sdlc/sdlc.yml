@@ -1,0 +1,280 @@
+version: 6
+kind: ceratops-sdlc
+repository:
+  tools:
+    uv:
+      executable: uv
+    node:
+      executable: node
+    npm:
+      executable: npm
+    powershell:
+      executable: powershell.exe
+      platforms: [windows]
+    jdk:
+      executable: javac.exe
+      platforms: [windows]
+    android-sdk:
+      executable: sdkmanager.bat
+      platforms: [windows]
+    adb:
+      executable: adb.exe
+      platforms: [windows]
+    claude-code:
+      executable: claude
+    inno-setup:
+      executable: ISCC.exe
+      platforms: [windows]
+  actions:
+    bootstrap:
+      requires:
+        tools:
+          - uv
+          - node
+          - npm
+      steps:
+        - run:
+            - uv
+            - sync
+            - --project
+            - scripts
+            - --locked
+        - run:
+            - uv
+            - run
+            - --project
+            - scripts
+            - --locked
+            - python
+            - -c
+            - import shutil, subprocess, sys; tool = shutil.which(sys.argv[1]); sys.exit(subprocess.call([tool,
+              *sys.argv[2:]]) if tool else f'{sys.argv[1]} is not on PATH')
+            - npm
+            - --prefix
+            - scripts
+            - ci
+        - run:
+            - uv
+            - run
+            - --project
+            - scripts
+            - --locked
+            - python
+            - -c
+            - import shutil, subprocess, sys; tool = shutil.which(sys.argv[1]); sys.exit(subprocess.call([tool,
+              *sys.argv[2:]]) if tool else f'{sys.argv[1]} is not on PATH')
+            - npm
+            - --prefix
+            - installer
+            - ci
+    pre-build-checks:
+      check-groups:
+        source-npm-markdown-lint:
+          requires:
+            tools:
+              - node
+              - npm
+          validation-tools:
+            - npm-markdown-lint
+          steps:
+            - run:
+                - npm
+                - --prefix
+                - scripts
+                - run
+                - lint:markdown
+          result-reusal:
+            tracked-files:
+              - '**'
+            tracked-setup-files:
+              - .ceratops/sdlc/sdlc.yml
+              - .gitattributes
+            tracked-tools:
+              - node
+              - npm
+        source-ruff:
+          requires:
+            tools:
+              - uv
+          validation-tools:
+            - ruff
+          steps:
+            - run:
+                - uv
+                - run
+                - --project
+                - scripts
+                - --locked
+                - python
+                - -m
+                - ruff
+                - check
+                - .
+                - --config
+                - scripts/pyproject.toml
+          result-reusal:
+            tracked-files:
+              - '**/*.py'
+              - '**/*.pyi'
+              - '**/*.ipynb'
+              - '**/pyproject.toml'
+              - '**/ruff.toml'
+              - '**/.ruff.toml'
+              - '**/.gitignore'
+            tracked-setup-files:
+              - .ceratops/sdlc/sdlc.yml
+              - .gitattributes
+              - required: scripts/pyproject.toml
+              - required: scripts/uv.lock
+            tracked-tools:
+              - uv
+        source-mypy:
+          requires:
+            tools:
+              - uv
+          validation-tools:
+            - mypy
+          steps:
+            - run:
+                - uv
+                - run
+                - --project
+                - scripts
+                - --locked
+                - python
+                - -m
+                - mypy
+                - --config-file
+                - scripts/pyproject.toml
+          result-reusal:
+            tracked-files:
+              - '**/*.py'
+              - '**/*.pyi'
+              - '**/pyproject.toml'
+              - '**/mypy.ini'
+              - '**/.mypy.ini'
+              - '**/setup.cfg'
+            tracked-setup-files:
+              - .ceratops/sdlc/sdlc.yml
+              - .gitattributes
+              - required: scripts/pyproject.toml
+              - required: scripts/uv.lock
+            tracked-tools:
+              - uv
+        source-actionlint:
+          requires:
+            tools:
+              - uv
+          validation-tools:
+            - actionlint
+          steps:
+            - run:
+                - uv
+                - run
+                - --project
+                - scripts
+                - --locked
+                - python
+                - scripts/run-actionlint.py
+          result-reusal:
+            tracked-files:
+              - .github/**
+              - scripts/run-actionlint.py
+            tracked-setup-files:
+              - .ceratops/sdlc/sdlc.yml
+              - .gitattributes
+              - required: scripts/pyproject.toml
+              - required: scripts/uv.lock
+            tracked-tools:
+              - uv
+        tests:
+          requires:
+            tools: [node, npm]
+          steps:
+            - run: [npm, --prefix, installer, test]
+deliverables:
+  packages:
+    android-apk:
+      root-dir: android
+      additional-source-files: [installer/credentials.mjs, installer/package.json, installer/package-lock.json]
+      version:
+        file: installer/package.json
+        field: version
+      build-after: []
+      artifact:
+        type: android-apk
+        output-directory: .dist
+        filename-pattern: Ceratops-Claude-Relay.apk
+      actions:
+        pre-build-checks:
+          check-groups:
+            source:
+              requires:
+                tools: [powershell, jdk, android-sdk]
+              steps:
+                - run:
+                    - powershell.exe
+                    - -NoProfile
+                    - -Command
+                    - >-
+                      if (!(Test-Path "$env:ANDROID_HOME/platforms/android-36/android.jar") -or
+                      !(Test-Path "$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat")) {
+                      throw 'Install Android platform 36 and build tools 36.0.0.' }
+            tests:
+              requires:
+                tools: []
+              no-op: Phone pairing requires a connected Android device and a signed-in Claude account.
+        build:
+          requires:
+            tools: [node, powershell, jdk, android-sdk]
+          parameters: [version, artifact_directory]
+          result-schema: ceratops-builder-output
+          steps:
+            - run: [cmd.exe, /d, /c, android/build.cmd, '{artifact_directory}', '{temporary_root}/android', '{build_receipt}']
+    windows-installer:
+      root-dir: installer
+      version:
+        file: installer/package.json
+        field: version
+      build-after: [deliverables.packages.android-apk]
+      artifact:
+        type: windows-installer
+        output-directory: .dist
+        filename-pattern: Ceratops-Claude-Relay-Setup.exe
+      actions:
+        pre-build-checks:
+          check-groups:
+            source:
+              requires:
+                tools: [node]
+              steps:
+                - run: [node, --check, installer/relay.mjs]
+            tests:
+              requires:
+                tools: [node, npm]
+              steps:
+                - run: [npm, --prefix, installer, test]
+        build:
+          requires:
+            tools: [powershell, inno-setup, node, npm]
+          parameters: [version, artifact_directory, artifacts]
+          uses-artifacts: [deliverables.packages.android-apk]
+          result-schema: ceratops-builder-output
+          steps:
+            - run:
+                - powershell.exe
+                - -NoProfile
+                - -ExecutionPolicy
+                - Bypass
+                - -File
+                - installer/Build-Installer.ps1
+                - -Version
+                - '{version}'
+                - -ArtifactDirectory
+                - '{artifact_directory}'
+                - -TemporaryRoot
+                - '{temporary_root}/installer'
+                - -BuildReceipt
+                - '{build_receipt}'
+                - -Artifacts
+                - '{artifacts}'

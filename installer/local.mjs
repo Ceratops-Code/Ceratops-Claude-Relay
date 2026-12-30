@@ -1,6 +1,22 @@
 import { listSessions, getSessionMessages, query } from '@anthropic-ai/claude-agent-sdk';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { realpath, stat } from 'node:fs/promises';
+
+export async function listLocalProjects() {
+  const paths = new Set();
+  for (const entry of await listSessions()) {
+    if (typeof entry.cwd !== 'string') continue;
+    try {
+      const dir = await realpath(entry.cwd);
+      if ((await stat(dir)).isDirectory()) paths.add(dir);
+    } catch (err) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(err.code)) throw err;
+    }
+  }
+  if (!paths.size) paths.add(await realpath(process.cwd()));
+  return [...paths].sort();
+}
 
 // The caller supplies canonical project paths from the PC, never paths from the phone.
 export async function listLocalSessions(projects) {

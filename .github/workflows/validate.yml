@@ -1,0 +1,131 @@
+name: Validate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  repository-checks:
+    name: validate-repository
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.head_ref == 'integ' && github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(fromJSON('["dependabot","dependabot[bot]","renovate","renovate[bot]"]'), github.event.pull_request.user.login)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Begin generated repository steps
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Set up Node.js
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: ">=22"
+      - name: Install npm validation dependencies
+        run: npm --prefix scripts ci
+      - name: Install relay dependencies
+        run: npm --prefix installer ci
+      - name: Relay tests
+        run: npm --prefix installer test
+      - name: source-npm-markdown-lint
+        shell: bash
+        working-directory: "."
+        run: |
+          npm --prefix scripts run lint:markdown 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
+      - name: source-ruff
+        shell: bash
+        working-directory: "."
+        run: |
+          uv run --project scripts --locked python -m ruff check . --config scripts/pyproject.toml 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
+      - name: source-mypy
+        shell: bash
+        working-directory: "."
+        run: |
+          uv run --project scripts --locked python -m mypy --config-file scripts/pyproject.toml 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
+      - name: source-actionlint
+        shell: bash
+        working-directory: "."
+        run: |
+          uv run --project scripts --locked python scripts/run-actionlint.py 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
+      # End generated repository steps
+
+      - name: Set up Node.js for Renovate configuration checks
+        id: renovate_node
+        if: >-
+          hashFiles('renovate.json', 'renovate.jsonc', 'renovate.json5',
+          '.github/renovate.json', '.github/renovate.jsonc', '.github/renovate.json5',
+          '.renovaterc', '.renovaterc.json', '.renovaterc.jsonc', '.renovaterc.json5',
+          'org-inherited-config.json') != '' ||
+          (github.event.repository.name == 'renovate-config' &&
+          hashFiles('**/*.json', '**/*.jsonc', '**/*.json5') != '')
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '26.13.0'
+
+      - name: Check Renovate configuration
+        if: steps.renovate_node.outcome == 'success'
+        shell: bash
+        env:
+          CERATOPS_RENOVATE_SCHEDULE: '["at any time"]'
+        run: |
+          set -euo pipefail
+          config_files=()
+          repository="${GITHUB_REPOSITORY:-}"
+          # Preset repositories own their tracked JSON-family files.
+          if [[ "${repository##*/}" == renovate-config || -f org-inherited-config.json ]]; then
+            while IFS= read -r -d '' config_file; do
+              config_files+=("$config_file")
+            done < <(git ls-files -z -- '*.json' '*.jsonc' '*.json5')
+            wait "$!"
+          else
+            for config_file in renovate.json renovate.jsonc renovate.json5 \
+              .github/renovate.json .github/renovate.jsonc .github/renovate.json5 \
+              .renovaterc .renovaterc.json .renovaterc.jsonc .renovaterc.json5; do
+              if [[ -f "$config_file" ]]; then
+                config_files+=("$config_file")
+              fi
+            done
+          fi
+          if [[ "${#config_files[@]}" -eq 0 ]]; then
+            echo "No repository-owned Renovate configuration files."
+            exit 0
+          fi
+          for config_file in "${config_files[@]}"; do
+            # Only the active configuration owns the schedule. Other preset
+            # fragments still go through Renovate's strict configuration check.
+            case "$config_file" in
+              org-inherited-config.json|renovate.json|renovate.jsonc|renovate.json5|.github/renovate.json*|.renovaterc|.renovaterc.json*) ;;
+              *.json) node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, ""))' "$config_file"; continue ;;
+              *) continue ;;
+            esac
+            if [[ "$config_file" == *.json ]]; then
+              cat -- "$config_file"
+            else
+              npm exec --yes --package=json5@2.2.3 -- json5 < "$config_file"
+            fi | node -e '
+              const config = JSON.parse(require("node:fs").readFileSync(0, "utf8").replace(/^\uFEFF/, ""));
+              const expected = JSON.stringify(JSON.parse(process.env.CERATOPS_RENOVATE_SCHEDULE));
+              for (const item of [config, ...(config.packageRules ?? [])]) {
+                if ((item === config || "schedule" in item) && JSON.stringify(item.schedule) !== expected) {
+                  throw new Error(process.argv[1] + " requires Renovate schedule " + expected);
+                }
+              }
+            ' "$config_file"
+          done
+          # This offline check does not inspect Mend jobs or fetch private presets.
+          npm exec --yes --package=renovate@44.240.0 -- \
+            renovate-config-validator --no-global --strict "${config_files[@]}"
+
+      - name: Upload validation evidence
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          if-no-files-found: ignore
+          name: repository-validation-evidence
+          path: ${{ runner.temp }}/repository-validation.log

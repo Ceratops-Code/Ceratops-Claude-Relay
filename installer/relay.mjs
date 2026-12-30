@@ -1,4 +1,5 @@
 import { createServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
 import { isIPv4 } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -9,19 +10,21 @@ import { once } from 'node:events';
 import QRCode from 'qrcode';
 import selfsigned from 'selfsigned';
 import * as local from './local.mjs';
+import { readCredential, writeCredential, deleteCredential } from './credentials.mjs';
 
-const statePath = fileURLToPath(new URL('.keys/relay/', import.meta.url));
+const identityName = 'relay-tls-identity';
+const deviceName = 'relay-paired-device';
 const digest = value => createHash('sha256').update(value).digest();
 const secret = () => randomBytes(32).toString('base64url');
 const error = (status, message) => Object.assign(new Error(message), { status });
 
 // Keep the private key and certificate together so a partial rotation cannot mix identities.
 export async function loadOrCreateCertificate(dir, host) {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const path = join(dir, 'identity.json');
+  if (dir) await mkdir(dir, { recursive: true, mode: 0o700 });
+  const path = dir && join(dir, 'identity.json');
   let identity;
   try {
-    identity = JSON.parse(await readFile(path, 'utf8'));
+    identity = JSON.parse(dir ? await readFile(path, 'utf8') : readCredential(identityName));
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
@@ -29,22 +32,26 @@ export async function loadOrCreateCertificate(dir, host) {
     const cert = new X509Certificate(identity.cert);
     if (cert.checkIP(host) && Date.parse(cert.validTo) > Date.now()) return identity;
     // An IP change or expiry invalidates the phone's pin and its bearer token together.
-    await unlink(join(dir, 'device.sha256')).catch(err => {
-      if (err.code !== 'ENOENT') throw err;
-    });
-    await unlink(path);
+    if (dir) {
+      await unlink(join(dir, 'device.sha256')).catch(err => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+      await unlink(path);
+    } else deleteCredential(deviceName);
   }
   const pem = await selfsigned.generate([{ name: 'commonName', value: 'Ceratops Claude Relay' }], {
     algorithm: 'sha256',
+    keyType: 'ec',
     extensions: [
       { name: 'basicConstraints', cA: false },
-      { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
+      { name: 'keyUsage', digitalSignature: true },
       { name: 'extKeyUsage', serverAuth: true },
       { name: 'subjectAltName', altNames: [{ type: 7, ip: host }] }
     ]
   });
   identity = { cert: pem.cert, key: pem.private };
-  await writeFile(path, JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
+  if (dir) await writeFile(path, JSON.stringify(identity), { flag: 'wx', mode: 0o600 });
+  else writeCredential(identityName, JSON.stringify(identity));
   return identity;
 }
 
@@ -161,7 +168,8 @@ async function pairDevice(state, body) {
   state.pairing = null;
   const token = secret();
   const device = digest(token);
-  await writeFile(state.devicePath, device, { flag: 'wx', mode: 0o600 });
+  if (state.devicePath) await writeFile(state.devicePath, device, { flag: 'wx', mode: 0o600 });
+  else writeCredential(deviceName, device.toString('hex'));
   state.device = device;
   return { token };
 }
@@ -195,7 +203,8 @@ async function handleRequest(state, request, response) {
         cancelTurn(state.turns.get(body.id));
         break;
       case '/unpair':
-        await unlink(state.devicePath);
+        if (state.devicePath) await unlink(state.devicePath);
+        else deleteCredential(deviceName);
         state.device = null;
         for (const turn of state.turns.values()) cancelTurn(turn);
         break;
@@ -206,7 +215,7 @@ async function handleRequest(state, request, response) {
   response.end(JSON.stringify(result));
 }
 
-export async function startRelay({ host, projects, port = 8443, dir = statePath,
+export async function startRelay({ host, projects, port = 8443, dir,
   provider = local, now = Date.now, show = showPairingCode }) {
   const addresses = Object.values(networkInterfaces()).flat().map(item => item.address);
   if (!isIPv4(host) || !addresses.includes(host) ||
@@ -220,11 +229,12 @@ export async function startRelay({ host, projects, port = 8443, dir = statePath,
   }
   const identity = await loadOrCreateCertificate(dir, host);
   const state = {
-    projects: roots, local: provider, turns: new Map(), now, devicePath: join(dir, 'device.sha256')
+    projects: roots, local: provider, turns: new Map(), now, devicePath: dir && join(dir, 'device.sha256')
   };
   try {
-    state.device = await readFile(state.devicePath);
-    if (state.device.length !== 32) throw new Error('Invalid device record.');
+    const stored = dir ? await readFile(state.devicePath) : readCredential(deviceName);
+    state.device = typeof stored === 'string' ? Buffer.from(stored, 'hex') : stored;
+    if (state.device && state.device.length !== 32) throw new Error('Invalid device record.');
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
@@ -252,11 +262,32 @@ export async function startRelay({ host, projects, port = 8443, dir = statePath,
   return server;
 }
 
+export function detectLanAddress() {
+  // The default route identifies the physical network even when VM adapters have private IPs.
+  const command = [
+    '$ErrorActionPreference = "Stop"',
+    '$configuration = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" }',
+    '$preferred = $configuration | Sort-Object { $_.NetIPv4Interface.InterfaceMetric }',
+    '$preferred | ForEach-Object { $_.IPv4Address.IPAddress }'
+  ].join('; ');
+  const addresses = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8', timeout: 10000, windowsHide: true
+  });
+  for (const value of addresses.split(/\s+/)) {
+    if (isIPv4(value) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(value)) return value;
+  }
+  throw new Error('Connect the PC to your LAN and start Ceratops Claude Relay again.');
+}
+
+export async function startInstalledRelay() {
+  const host = detectLanAddress();
+  await startRelay({ host, projects: await local.listLocalProjects() });
+  console.log('Ceratops Claude Relay listening at https://' + host + ':8443');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , host, ...projects] = process.argv;
   try {
-    await startRelay({ host, projects });
-    console.log('Ceratops Claude Relay listening on ' + host + ':8443');
+    await startInstalledRelay();
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;

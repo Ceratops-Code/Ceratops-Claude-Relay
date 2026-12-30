@@ -1,40 +1,56 @@
 # Ceratops Claude Relay
 
-Use a paired Android phone to read and continue local Claude Code sessions on a Windows PC. The relay uses the installed Claude Code executable and the Claude Agent SDK. Claude runs tools on the PC and needs internet access for model requests. The app handles text messages and permissions surfaced by the SDK.
+Continue local Claude Code sessions on Android while Claude runs on your PC.
+Both devices need access to the same local network. The PC also needs internet
+access for Claude model requests.
 
-## Start the PC relay
+## Install and pair
 
-Use Node.js 22 or newer, Git for Windows and Claude Code installed at `%USERPROFILE%\.local\bin\claude.exe`. Run `claude auth login` on the PC before sending messages. From the checkout containing this README, run these PowerShell commands.
+1. Run `Ceratops-Claude-Relay-Setup.exe` on Windows x64. It installs the relay,
+   the Node.js runtime and the Android APK under Program Files. The installer
+   downloads Claude Code from Anthropic if needed.
+2. Sign in to Claude Code on the PC with `claude auth login`.
+3. Open **Ceratops Claude Relay** from the desktop. It selects the LAN address
+   and finds the folders from your existing local sessions.
+4. Install `Ceratops-Claude-Relay.apk` on Android 8 or later. Find the file
+   via **Android APK** in the Windows Start menu group.
+5. Grant camera access in the Android app and scan the QR code on the PC.
+   Restart the relay to refresh an unused code after five minutes.
 
-```powershell
-npm.cmd ci
-node relay.mjs 192.168.5.186 '.'
-```
+The installer registers an inbound firewall rule for the installed relay
+executable on TCP 8443, limited to the local subnet. The uninstaller removes
+the rule and shortcuts. Keep the relay window open while using the app.
 
-Replace the example IP with the PC's current private IPv4 address on your trusted LAN. The dot selects this checkout. Supply other project folders as separate quoted arguments. The relay lists sessions for those exact folders. It listens only on the supplied address, on TCP port 8443. Use `127.0.0.1` for PC-only testing.
+## Sessions and credentials
 
-A paired phone can ask Claude to run commands and edit files with your Windows account's permissions. The folder list limits session discovery and starting directories. Claude Code's own tool permissions govern access beyond those folders. Review your Claude settings before pairing. Avoid concurrently writing to a session from another Claude Code process.
+The phone checks the certificate fingerprint in the QR code before pairing.
+A paired phone can ask Claude to edit files and run commands under your Windows
+account. Claude Code settings control which tool calls require approval.
+Select a local session or start a conversation in a discovered project.
+**Stop** cancels the turn. Reopen a conversation after a disconnect to see
+what happened before sending another message.
 
-Keep the terminal open. Stop the relay with Ctrl+C. If the phone cannot connect, check the address, Wi-Fi client isolation and Windows Firewall. Only permit inbound TCP 8443 from your trusted local subnet on a private network. The relay does not change firewall rules.
-
-## Pair the phone
-
-Install the signed APK on Android 8 or later. Open Ceratops Claude Relay, grant camera access, and scan the QR code directly from the PC screen. Treat it as a password. It expires after five minutes or one use. Restart the relay for a new code if it expires.
-
-The phone checks the relay certificate against the SHA-256 fingerprint in the QR code before sending the pairing secret. One phone can pair at a time. The phone keeps the address, fingerprint and device token in private app storage. The PC retains only a hash of the token. Restarting on the same IP preserves pairing.
-
-Use **Unpair phone** and **Unpair** while connected to revoke the token. Restart the relay for a new code. **Forget on phone** clears only the local copy. If the phone is lost, stop the relay and remove `.keys\relay\device.sha256` on the PC before restarting. A changed IP or expired certificate causes the relay to replace its identity and revoke the old token. Forget the prior pairing on the phone and scan the new code.
-
-## Conversations
-
-Select a local session or start a new conversation under a listed project. The relay streams text as it arrives. Approve or deny permission requests individually. Pending requests time out after two minutes. **Stop** cancels the current turn. If a connection drops, reopen the session to check the history before sending anything again. A disconnected request may have already run a tool.
+The relay stores its TLS identity and the paired device's token hash in
+Windows Credential Manager for the Windows user running the relay. The app
+stores the token in Android private app storage. **Unpair** revokes the token.
+If the phone is lost, stop the relay and remove its paired-device entry in
+Windows Credential Manager. Restart the relay to get a new QR code. The
+relay replaces its certificate and pairing if the PC's IP address changes.
 
 ## Build and test
 
-Build with JDK 17, Android SDK platform 36 and build tools 36.0.0. Set `ANDROID_HOME` to the SDK path. Run `npm.cmd run build`. The build downloads ZXing core 3.5.4 from Maven Central and checks its SHA-256 digest. It signs the app and checks the APK signature before replacing `.dist\Ceratops-Claude-Relay.apk`.
+The Ceratops SDLC declares the build order and prerequisites. The Windows
+installer consumes the signed Android APK produced by the Android build.
 
-Keep `.keys\android.p12` and `.keys\android.pass` private and backed up together. The build creates these once and reuses them for future updates. The relay owns `.keys\relay\identity.json` and `.keys\relay\device.sha256`. The build uses `.tmp` for intermediate files and removes them on success. These local outputs and installed npm packages are excluded from Git.
+- Build on Windows x64 with Node.js, npm and Inno Setup 6 on PATH.
+- Use JDK 17, Android SDK platform 36 and build tools 36.0.0. Set
+  `ANDROID_HOME` to the SDK directory. Use ADB for connected-phone checks.
+- The release builder needs the project's Android signing credentials in
+  Windows Credential Manager. Build tooling materializes the keystore in the
+  allocated build directory during signing and deletes it afterward.
+- Use `npm --prefix installer test` for the local loopback tests. They simulate
+  Claude turns and use temporary identities rather than your credentials.
 
-The npm installer owns `node_modules` and replaces it on `npm.cmd ci`. Node requires that directory name for package resolution. The Android build tools require conventional names for the files inside the private build directory.
-
-Run `npm.cmd test` for the loopback HTTPS tests. They use temporary identities and simulated Claude turns. They do not require an account or an Android device.
+The SDLC owns accepted artifacts and build receipts. The build removes Node
+download and Android compiler intermediates from its allocated temporary
+directory. npm owns the two project dependency directories, both ignored by Git.
