@@ -15,9 +15,11 @@ from contextlib import ExitStack
 from typing import Any
 from urllib.request import urlopen
 
+from manage_updates import RelayUpdates
 from record_trace import RelayTrace
 
 APP_NAME = "Ceratops Claude Relay"
+UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{F9EAC467-6C0B-4573-9AE9-45AF64BFBBF0}_is1"
 
 
 def toggle_trace(icon: Any, item: Any = None, *, trace: RelayTrace) -> bool:
@@ -42,7 +44,7 @@ def exit_relay(_icon: Any, _item: Any, stop: threading.Event) -> None:
     stop.set()
 
 
-def start_tray(trace: RelayTrace, stop: threading.Event) -> Any:
+def start_tray(trace: RelayTrace, stop: threading.Event, updates: RelayUpdates) -> Any:
     from functools import partial
 
     import pystray
@@ -56,6 +58,9 @@ def start_tray(trace: RelayTrace, stop: threading.Event) -> Any:
     draw.polygon(((39, 15), (49, 24), (39, 33)), fill="white")
     draw.polygon(((24, 31), (14, 40), (24, 49)), fill="white")
     menu = pystray.Menu(
+        pystray.MenuItem(f"Version {updates.version}", None, enabled=False),
+        pystray.MenuItem("Check for updates", updates.check),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem(
             "Diagnostic tracing", partial(toggle_trace, trace=trace),
             checked=partial(toggle_trace, trace=trace),
@@ -65,10 +70,13 @@ def start_tray(trace: RelayTrace, stop: threading.Event) -> Any:
     )
     icon = pystray.Icon("CeratopsClaudeRelay", image, APP_NAME, menu)
     threading.Thread(target=icon.run, name="relay-tray", daemon=True).start()
+    threading.Thread(target=updates.run, args=(icon,), name="relay-updates", daemon=True).start()
     return icon
 
 
 def main() -> None:
+    import winreg
+
     import win32api
     import win32event
 
@@ -101,7 +109,15 @@ def main() -> None:
 
             trace.event("relay.imported")
             stop = threading.Event()
-            icon = start_tray(trace, stop)
+            resources.callback(stop.set)
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                    installed_version = str(winreg.QueryValueEx(key, "DisplayVersion")[0])
+            except OSError as error:
+                trace.failure("relay.version.unavailable", error)
+                installed_version = "unavailable"
+            updates = RelayUpdates(installed_version, directory.parent / "updates", trace, stop)
+            icon = start_tray(trace, stop, updates)
             resources.callback(icon.stop)
             trace.event("tray.started")
             logger = logging.getLogger("uvicorn.error")

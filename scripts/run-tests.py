@@ -9,7 +9,9 @@ The child process runs the production Python relay with isolated state.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
+import io
 import json
 import os
 import pathlib
@@ -26,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -498,6 +500,96 @@ def test_trace_boundaries(scratch: pathlib.Path) -> None:
         ))
 
 
+def test_update_selection(scratch: pathlib.Path) -> None:
+    with patch.object(sys, "path", [str(INSTALLER), *sys.path]):
+        from manage_updates import DOWNLOAD_ROOT, RelayUpdates
+        from record_trace import RelayTrace
+
+    updates = RelayUpdates("0.2.9", scratch, RelayTrace(None), threading.Event())
+    name = "Ceratops-Claude-Relay-Setup-0.2.10.exe"
+    url = f"{DOWNLOAD_ROOT}/v0.2.10/{name}"
+    asset = {
+        "name": name, "digest": "sha256:" + "0" * 64, "size": 8, "state": "uploaded",
+        "browser_download_url": url,
+    }
+    release = {
+        "tag_name": "v0.2.10", "draft": False, "prerelease": False,
+        "immutable": True, "assets": [asset],
+    }
+    assert updates.find_update(release) == {
+        "version": "0.2.10", "name": name, "url": url, "sha256": "0" * 64, "size": 8,
+    }
+    assert all(updates.find_update(candidate) is None for candidate in (
+        None, {**release, "tag_name": "v0.2.9"}, {**release, "tag_name": "v0.2.8"},
+        {**release, "tag_name": "v0.02.10"}, {**release, "prerelease": True}, {**release, "draft": True},
+    ))
+    for candidate in (
+        {**release, "immutable": False}, {**release, "assets": [asset, asset]},
+        {**release, "assets": [{**asset, "browser_download_url": "https://example.invalid/setup.exe"}]},
+        {**release, "assets": [{**asset, "digest": "invalid"}]},
+    ):
+        try:
+            updates.find_update(candidate)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid release metadata was accepted.")
+
+    response = MagicMock()
+    response.geturl.return_value = "https://api.github.com/repos/Ceratops-Code/Ceratops-Claude-Relay/releases/latest"
+    response.read.return_value = json.dumps(release).encode()
+    with (
+        patch("manage_updates.urlopen") as fetch,
+        patch.object(updates, "show_update", side_effect=[False, True]) as prompt,
+        patch.object(updates, "download_installer", return_value=scratch / name) as download,
+        patch.object(updates, "launch_installer") as launch,
+        patch.object(updates.requested, "wait", side_effect=[False, True]) as wait,
+    ):
+        fetch.return_value.__enter__.return_value = response
+        updates.run(MagicMock())
+        assert wait.call_count == 2 and all(call.args == (3600,) for call in wait.call_args_list)
+        assert prompt.call_count == 2  # The hourly offer is suppressed after Decline.
+        download.assert_called_once_with(updates.find_update(release))
+        launch.assert_called_once_with(scratch / name)
+
+
+def test_update_download(scratch: pathlib.Path) -> None:
+    with patch.object(sys, "path", [str(INSTALLER), *sys.path]):
+        from manage_updates import DOWNLOAD_ROOT, RelayUpdates, ReleaseInstaller
+        from record_trace import RelayTrace
+
+    updates = RelayUpdates("0.1.5", scratch, RelayTrace(None), threading.Event())
+    content = b"Fixture installer"
+    name = "Ceratops-Claude-Relay-Setup-0.2.0.exe"
+    asset = ReleaseInstaller(
+        version="0.2.0", name=name, url=f"{DOWNLOAD_ROOT}/v0.2.0/{name}",
+        sha256=hashlib.sha256(content).hexdigest(), size=len(content),
+    )
+    target = scratch / name
+    partial_file = target.with_suffix(".exe.partial")
+    scratch.mkdir()
+    partial_file.write_bytes(b"interrupted")
+    updates.clean_downloads()
+    assert not partial_file.exists()
+
+    with patch("manage_updates.urlopen") as fetch:
+        response = fetch.return_value.__enter__.return_value
+        response.geturl.return_value = "https://release-assets.githubusercontent.com/fixture"
+        for payload in (content[:-1], content[::-1], content + b"!"):
+            response.read.side_effect = io.BytesIO(payload).read
+            try:
+                updates.download_installer(asset)
+            except (ValueError, OSError):
+                assert not partial_file.exists() and not target.exists()
+            else:
+                raise AssertionError("An incomplete or changed installer was accepted.")
+        response.read.side_effect = io.BytesIO(content).read
+        path = updates.download_installer(asset)
+        assert path == target and path.read_bytes() == content and not partial_file.exists()
+    updates.clean_downloads()
+    updates.clean_downloads()
+    assert not target.exists()
+
+
 def run_tests() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--temporary-root", type=pathlib.Path)
@@ -523,6 +615,7 @@ def run_tests() -> None:
             test_claude_gateway, test_claude_gateway_failure, test_pairing_lifecycle,
             test_certificate_rotation, test_session_scope, test_permissions, test_disconnect,
             test_trace_toggle, test_trace_boundaries,
+            test_update_selection, test_update_download,
         ):
             test(scratch / test.__name__)
             print(f"PASS: {test.__name__}")

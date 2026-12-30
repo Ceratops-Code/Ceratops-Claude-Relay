@@ -54,6 +54,21 @@ operation timings and results. They omit prompts, replies, tool inputs,
 project paths and credentials. Connections dropped before the relay receives
 them can leave no entry.
 
+## Update the Windows relay
+
+The tray menu shows the installed version. **Check for updates** checks GitHub
+immediately. The relay also checks when it starts and hourly while it runs.
+The update window shows both versions and the direct download URL, which you
+can open or copy. **Decline** skips that version until the relay restarts or
+you check manually. **Install** downloads the official installer, checks its
+SHA-256 checksum, and opens Windows Setup. Setup can ask for administrator
+approval and starts the relay again after installation.
+
+The updater owns the staged installer and interrupted download in
+`%LOCALAPPDATA%\Ceratops Claude Relay\updates`. It removes stale downloads
+on startup and before each check. The APK is a separate download on the
+same GitHub release and keeps its own Android version.
+
 ## Build and test
 
 The Ceratops SDLC declares the build order and prerequisites. The Windows
@@ -78,6 +93,15 @@ remove packaging and Android compiler intermediates from the allocated
 temporary directory. The relay loads Windows TLS credentials through a
 temporary directory in the user's app data and removes the PEM files
 after the HTTPS server has loaded them.
+
+## Publish a release
+
+After the release source reaches GitHub `main`, stage the accepted Windows
+installer and signed Android APK in a GitHub draft for the Windows version.
+Use the exact source commit as the draft target. Run **Release** from
+`main` with that commit and version. The workflow checks the repository
+on Ubuntu and matches both staged files to their build receipts before it
+publishes the release with the check summary.
 
 ## License
 

@@ -324,3 +324,33 @@ deliverables:
                 - '{build_receipt}'
                 - --artifacts
                 - '{artifacts}'
+        deploy:
+          parameters: [version, artifact_path]
+          steps:
+            - run:
+                - uv
+                - run
+                - --project
+                - installer
+                - --locked
+                - python
+                - -B
+                - -c
+                - |
+                  import sys
+                  import win32event, win32process
+                  from win32com.shell import shell, shellcon
+                  flags = "/VERYSILENT /NORESTART /RESTARTRELAY /SP-"
+                  launch = shell.ShellExecuteEx(
+                      fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | shellcon.SEE_MASK_FLAG_DDEWAIT,
+                      lpVerb="open", lpFile=sys.argv[1], lpParameters=flags, nShow=1,
+                  )
+                  process = launch["hProcess"]
+                  try:
+                      win32event.WaitForSingleObject(process, win32event.INFINITE)
+                      code = win32process.GetExitCodeProcess(process)
+                  finally:
+                      process.Close()
+                  if code:
+                      raise SystemExit(f"{sys.argv[1]} {flags} exited {code}. stdout: [none]; stderr: [none]")
+                - '{artifact_path}'

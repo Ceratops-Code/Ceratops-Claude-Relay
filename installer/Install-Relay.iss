@@ -47,11 +47,25 @@ Name: "{commonprograms}\{#AppName}\Android APK"; Filename: "{win}\explorer.exe";
 
 [Run]
 Filename: "{app}\Ceratops-Claude-Relay.exe"; Parameters: "--install-claude"; StatusMsg: "Checking Claude Code"; Flags: runasoriginaluser
+Filename: "{app}\Ceratops-Claude-Relay.exe"; WorkingDir: "{userdocs}"; Flags: nowait runasoriginaluser; Check: RestartRelayRequested
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"" dir=in program=""{app}\Ceratops-Claude-Relay.exe"""; Flags: runhidden; RunOnceId: "{#RuleName}"
 
 [Code]
+function RestartRelayRequested: Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+    if CompareText(ParamStr(Index), '/RESTARTRELAY') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
