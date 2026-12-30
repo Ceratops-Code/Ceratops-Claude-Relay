@@ -34,6 +34,7 @@ RestartApplications=no
 UninstallDisplayIcon={app}\Ceratops-Claude-Relay.exe
 
 [Files]
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#NodeBinary}"; DestDir: "{app}"; DestName: "Ceratops-Claude-Relay.exe"; Flags: ignoreversion
 Source: "{#NodeLicense}"; DestDir: "{app}"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
 Source: "{#AndroidApk}"; DestDir: "{app}"; DestName: "Ceratops-Claude-Relay.apk"; Flags: ignoreversion

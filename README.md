@@ -54,3 +54,8 @@ installer consumes the signed Android APK produced by the Android build.
 The SDLC owns accepted artifacts and build receipts. The build removes Node
 download and Android compiler intermediates from its allocated temporary
 directory. npm owns the two project dependency directories, both ignored by Git.
+
+## License
+
+The relay and Android app use the [MIT License](LICENSE). The distribution
+includes the license terms and notices for its bundled third-party code.

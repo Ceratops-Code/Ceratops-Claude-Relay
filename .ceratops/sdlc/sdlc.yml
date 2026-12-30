@@ -209,7 +209,11 @@ deliverables:
   packages:
     android-apk:
       root-dir: android
-      additional-source-files: [installer/credentials.mjs, installer/package.json, installer/package-lock.json]
+      additional-source-files:
+        - LICENSE
+        - installer/credentials.mjs
+        - installer/package.json
+        - installer/package-lock.json
       version:
         file: installer/package.json
         field: version
@@ -246,6 +250,7 @@ deliverables:
             - run: [cmd.exe, /d, /c, 'android\build.cmd', '{artifact_directory}', '{temporary_root}', '{build_receipt}', '{version}']
     windows-installer:
       root-dir: installer
+      additional-source-files: [LICENSE]
       version:
         file: installer/package.json
         field: version
