@@ -3,8 +3,7 @@
 
 The test gateway supplies Anthropic Messages responses. It has no upstream
 client, handles only loopback requests and accepts an in-memory test key.
-Python owns the service and child lifecycle. Node loads the production relay
-because that is the runtime under test.
+The child process runs the production Python relay with isolated state.
 """
 
 from __future__ import annotations
@@ -17,12 +16,14 @@ import pathlib
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,26 +35,54 @@ PROMPT = "Confirm the local API test."
 REPLY = "Reply from the local model fixture."
 REJECTION = "The local model fixture rejected this request."
 
-# Keep the relay launch small. Only the test supplies alternate SDK settings.
+# The test supplies an isolated SDK environment and can stop the relay by
+# closing stdin; the production entry point has neither test behavior.
 RELAY_ENTRY = """
-import { startRelay } from './relay.mjs';
-import * as local from './local.mjs';
-const execution = {
-  pathToClaudeCodeExecutable: undefined,
-  env: process.env,
-  settingSources: [],
-  tools: []
-};
-const server = await startRelay({
-  host: '127.0.0.1',
-  port: 0,
-  projects: [process.env.CERATOPS_TEST_PROJECT],
-  dir: process.env.CERATOPS_TEST_STATE,
-  provider: { ...local, runLocalTurn: input => local.runLocalTurn(input, execution) },
-  show: pairing => console.log(JSON.stringify(pairing))
-});
-process.stdin.on('end', server.close.bind(server));
-process.stdin.resume();
+import asyncio
+import json
+import os
+import pathlib
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from relay import start_relay
+import local_sessions
+
+state = pathlib.Path(os.environ['CERATOPS_TEST_STATE'])
+project = os.environ['CERATOPS_TEST_PROJECT']
+
+async def scripted_turn(session, prompt, resume, events, ask, execution):
+    try:
+        if prompt == 'permission':
+            answer = await ask('TestTool', {'input': 'fixture'}, None)
+            events.put_nowait({'type': 'text', 'text': answer.behavior})
+            events.put_nowait({'type': 'done'})
+        else:
+            (state / 'active').touch()
+            await asyncio.Event().wait()
+    finally:
+        (state / 'idle').touch()
+        events.put_nowait(None)
+
+provider = local_sessions
+if os.environ.get('CERATOPS_TEST_SCRIPTED_TURN'):
+    provider = SimpleNamespace(
+        list_local_sessions=lambda projects: [
+            {'id': 'fixture', 'project': directory, 'title': 'Fixture'}
+            for directory in projects
+        ],
+        run_local_turn=scripted_turn,
+    )
+
+# EOF terminates this disposable test child even if its event loop stalls.
+threading.Thread(target=lambda: sys.stdin.read() and None or os._exit(0), daemon=True).start()
+asyncio.run(start_relay(
+    host='127.0.0.1', projects=[project], port=0, directory=state,
+    execution={'cli_path': None, 'env': dict(os.environ), 'setting_sources': [], 'tools': []},
+    provider=provider, show=lambda pairing: print(json.dumps(pairing), flush=True),
+    clock=lambda: time.monotonic() + (301 if (state / 'expire').exists() else 0),
+))
 """
 
 
@@ -138,14 +167,15 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
 
 @contextmanager
 def start_test_relay(
-    node: str, scratch: pathlib.Path, *, reject: bool
-) -> Iterator[tuple[http.client.HTTPSConnection, dict[str, str], pathlib.Path, list[dict[str, Any]]]]:
-    """Pair a test client over the real relay's HTTPS API and clean up both servers."""
-    scratch.mkdir()
+    scratch: pathlib.Path, *, reject: bool = False,
+    provision: bool = True, scripted: bool = False,
+) -> Iterator[tuple[http.client.HTTPSConnection, dict[str, str], pathlib.Path, dict[str, Any]]]:
+    """Start the relay on loopback and optionally pair the test HTTPS client."""
+    scratch.mkdir(exist_ok=True)
     project = scratch / "project"
-    project.mkdir()
+    project.mkdir(exist_ok=True)
     config = scratch / "claude"
-    config.mkdir()
+    config.mkdir(exist_ok=True)
     state = scratch / "relay"
     fixture: dict[str, Any] = {"key": uuid.uuid4().hex, "requests": [], "reject": reject}
     with ThreadingHTTPServer((HOST, 0), MockGatewayHandler) as gateway:
@@ -170,7 +200,11 @@ def start_test_relay(
             CERATOPS_TEST_PROJECT=str(project),
             CERATOPS_TEST_STATE=str(state),
         )
-        command = [node, "--input-type=module", "-e", RELAY_ENTRY]
+        if scripted:
+            environment["CERATOPS_TEST_SCRIPTED_TURN"] = "1"
+        else:
+            environment.pop("CERATOPS_TEST_SCRIPTED_TURN", None)
+        command = [sys.executable, "-B", "-c", RELAY_ENTRY]
         try:
             with (
                 ThreadPoolExecutor(max_workers=1) as readers,
@@ -189,6 +223,8 @@ def start_test_relay(
                 assert child.stdin is not None and child.stdout is not None
                 try:
                     ready = readers.submit(child.stdout.readline).result(timeout=30)
+                    if not ready.startswith("{"):
+                        raise RuntimeError(f"The Python relay could not start. First output: {ready or '[empty]'}")
                     pairing = json.loads(ready)
                     certificate = json.loads((state / "identity.json").read_text(encoding="utf-8"))["cert"]
                     context = ssl.create_default_context(cadata=certificate)
@@ -196,17 +232,15 @@ def start_test_relay(
                     assert endpoint.hostname == HOST and endpoint.port is not None
                     connection = http.client.HTTPSConnection(HOST, endpoint.port, context=context, timeout=50)
                     try:
-                        connection.request(
-                            "POST",
-                            "/pair",
-                            json.dumps({"code": pairing["code"]}),
-                            {"Content-Type": "application/json"},
-                        )
-                        response = connection.getresponse()
-                        payload = json.loads(response.read())
-                        assert response.status == 200, (response.status, payload.get("message"))
-                        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + payload["token"]}
-                        yield connection, headers, project.resolve(), fixture["requests"]
+                        headers = {"Content-Type": "application/json"}
+                        if provision:
+                            connection.request("POST", "/pair", json.dumps({"code": pairing["code"]}), headers)
+                            response = connection.getresponse()
+                            payload = json.loads(response.read())
+                            assert response.status == 200, (response.status, payload.get("message"))
+                            headers["Authorization"] = "Bearer " + payload["token"]
+                        fixture.update(pairing=pairing, state=state, context=context, port=endpoint.port)
+                        yield connection, headers, project.resolve(), fixture
                     finally:
                         connection.close()
                 finally:
@@ -220,7 +254,7 @@ def start_test_relay(
                         raise
                     if child.returncode:
                         raise RuntimeError(
-                            f"{node} --input-type=module -e RELAY_ENTRY exited {child.returncode}.\n"
+                            f"{sys.executable} -B -c RELAY_ENTRY exited {child.returncode}.\n"
                             f"stdout and stderr:\n{output or '[empty]'}"
                         )
         finally:
@@ -228,9 +262,9 @@ def start_test_relay(
             gateway_thread.join(timeout=5)
 
 
-def test_claude_gateway(node: str, scratch: pathlib.Path) -> None:
+def test_claude_gateway(scratch: pathlib.Path) -> None:
     """Exercise pairing, a streamed prompt and stored history through Claude Code."""
-    with start_test_relay(node, scratch, reject=False) as (connection, headers, project, requests):
+    with start_test_relay(scratch) as (connection, headers, project, fixture):
         connection.request("POST", "/turn", json.dumps({"project": str(project), "prompt": PROMPT}), headers)
         response = connection.getresponse()
         assert response.status == 200, (response.status, response.read().decode())
@@ -238,6 +272,7 @@ def test_claude_gateway(node: str, scratch: pathlib.Path) -> None:
         assert events[0]["type"] == "start", events
         assert events[-1]["type"] == "done", events
         assert "".join(event["text"] for event in events if event["type"] == "text") == REPLY, events
+        requests = fixture["requests"]
         assert requests and any(PROMPT in json.dumps(request["messages"]) for request in requests), requests
         session_id = events[0]["id"]
         connection.request("POST", "/history", json.dumps({"id": session_id, "project": str(project)}), headers)
@@ -247,25 +282,153 @@ def test_claude_gateway(node: str, scratch: pathlib.Path) -> None:
         assert any(message["role"] == "assistant" and REPLY in message["text"] for message in history["messages"]), history
 
 
-def test_claude_gateway_failure(node: str, scratch: pathlib.Path) -> None:
+def test_claude_gateway_failure(scratch: pathlib.Path) -> None:
     """Expose an upstream rejection as a relay error instead of a successful reply."""
-    with start_test_relay(node, scratch, reject=True) as (connection, headers, project, requests):
+    with start_test_relay(scratch, reject=True) as (connection, headers, project, fixture):
         connection.request("POST", "/turn", json.dumps({"project": str(project), "prompt": PROMPT}), headers)
         response = connection.getresponse()
         assert response.status == 200, (response.status, response.read().decode())
         events = [json.loads(line) for line in response.read().splitlines()]
-        assert requests, "Claude Code never reached the local model endpoint."
+        assert fixture["requests"], "Claude Code never reached the local model endpoint."
         assert events[-1]["type"] == "error", events
         assert not any(event["type"] == "done" for event in events), events
+
+
+def test_pairing_lifecycle(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch) as (connection, headers, _, fixture):
+        connection.request("POST", "/sessions", "{}", {"Content-Type": "application/json"})
+        result = connection.getresponse()
+        assert result.status == 401 and result.read()
+        connection.request("POST", "/pair", json.dumps({"code": fixture["pairing"]["code"]}), headers)
+        result = connection.getresponse()
+        assert result.status == 401 and result.read()
+        credentials = dict(headers)
+    with start_test_relay(scratch, provision=False) as (connection, headers, _, fixture):
+        assert "code" not in fixture["pairing"]
+        connection.request("POST", "/sessions", "{}", credentials)
+        result = connection.getresponse()
+        assert result.status == 200 and result.read()
+        connection.request("POST", "/unpair", "{}", credentials)
+        result = connection.getresponse()
+        assert result.status == 200 and result.read()
+        connection.request("POST", "/sessions", "{}", credentials)
+        result = connection.getresponse()
+        assert result.status == 401 and result.read()
+    with start_test_relay(scratch, provision=False) as (connection, headers, _, fixture):
+        (fixture["state"] / "expire").touch()
+        connection.request("POST", "/pair", json.dumps({"code": fixture["pairing"]["code"]}), headers)
+        result = connection.getresponse()
+        assert result.status == 401 and result.read()
+
+
+def test_certificate_rotation(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch) as (connection, headers, _, fixture):
+        old_pin = fixture["pairing"]["fingerprint"]
+        token = dict(headers)
+        # A client without the expected trust anchor cannot send credentials.
+        with closing(http.client.HTTPSConnection(HOST, fixture["port"], timeout=5)) as foreign:
+            try:
+                foreign.connect()
+            except ssl.SSLCertVerificationError:
+                pass
+            else:
+                raise AssertionError("The untrusted TLS certificate was accepted.")
+    # Use the production certificate rotation routine with a different IP.
+    subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import pathlib,sys; from relay import load_or_create_certificate; "
+         "load_or_create_certificate(pathlib.Path(sys.argv[1]),'192.168.41.1')",
+         str(scratch / "relay")],
+        cwd=INSTALLER, check=True, capture_output=True, text=True,
+    )
+    with start_test_relay(scratch, provision=False) as (connection, headers, _, fixture):
+        assert fixture["pairing"]["fingerprint"] != old_pin
+        connection.request("POST", "/sessions", "{}", token)
+        result = connection.getresponse()
+        assert result.status == 401 and result.read()
+
+
+def test_session_scope(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch) as (connection, headers, project, fixture):
+        for route, data in (
+            ("/turn", {"project": str(project.parent), "prompt": PROMPT}),
+            ("/history", {"project": str(project), "id": "missing"}),
+            ("/turn", {"project": str(project), "id": "missing", "prompt": PROMPT}),
+        ):
+            connection.request("POST", route, json.dumps(data), headers)
+            result = connection.getresponse()
+            assert result.status == 404 and result.read(), route
+        assert not fixture["requests"]
+        connection.request("POST", "/turn", json.dumps({"project": str(project), "prompt": PROMPT}), headers)
+        result = connection.getresponse()
+        first = [json.loads(line) for line in result.read().splitlines()]
+        assert result.status == 200 and first[-1]["type"] == "done", first
+        connection.request(
+            "POST", "/turn",
+            json.dumps({"project": str(project), "id": first[0]["id"], "prompt": "Continue."}), headers,
+        )
+        result = connection.getresponse()
+        second = [json.loads(line) for line in result.read().splitlines()]
+        assert result.status == 200 and second[0]["id"] == first[0]["id"] and second[-1]["type"] == "done", second
+        assert len(fixture["requests"]) == 2
+
+
+def test_permissions(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch, scripted=True) as (connection, headers, project, fixture):
+        body = json.dumps({"project": str(project), "id": "fixture", "prompt": "permission"})
+        with closing(http.client.HTTPSConnection(
+            HOST, fixture["port"], context=fixture["context"], timeout=10
+        )) as controls:
+            for decision in ("allow", "deny", "cancel"):
+                connection.request("POST", "/turn", body, headers)
+                stream = connection.getresponse()
+                assert stream.status == 200
+                session = json.loads(stream.readline())
+                approval = json.loads(stream.readline())
+                assert approval["type"] == "permission"
+                controls.request("POST", "/turn", body, headers)
+                response = controls.getresponse()
+                assert response.status == 409 and response.read()
+                request = {"id": session["id"], "request": "stale", "allow": True}
+                controls.request("POST", "/permission", json.dumps(request), headers)
+                response = controls.getresponse()
+                assert response.status == 409 and response.read()
+                request.update(request=approval["id"], allow=decision == "allow")
+                route = "/cancel" if decision == "cancel" else "/permission"
+                controls.request("POST", route, json.dumps(request), headers)
+                response = controls.getresponse()
+                assert response.status == 200 and response.read()
+                events = [json.loads(line) for line in stream.read().splitlines()]
+                if decision == "cancel":
+                    assert events[-1]["type"] == "cancelled"
+                else:
+                    assert events == [{"type": "text", "text": decision}, {"type": "done"}]
+
+
+def test_disconnect(scratch: pathlib.Path) -> None:
+    with start_test_relay(scratch, scripted=True) as (connection, headers, project, fixture):
+        command = json.dumps({"project": str(project), "id": "fixture", "prompt": "hang"})
+        connection.request("POST", "/turn", command, headers)
+        stream = connection.getresponse()
+        assert stream.status == 200
+        assert json.loads(stream.readline())["type"] == "start"
+        state = fixture["state"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (state / "active").exists():
+            time.sleep(0.02)
+        assert (state / "active").exists(), "The worker did not start."
+        stream.close()
+        connection.close()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (state / "idle").exists():
+            time.sleep(0.02)
+        assert (state / "idle").exists(), "The relay did not cancel the disconnected worker."
 
 
 def run_tests() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--temporary-root", type=pathlib.Path)
     args = parser.parse_args()
-    node = shutil.which("node")
-    if node is None:
-        raise SystemExit("Install Node.js to start the relay under test.")
     temporary_root = args.temporary_root
     if temporary_root is None:
         git = shutil.which("git")
@@ -283,27 +446,12 @@ def run_tests() -> None:
     temporary_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="_relay-tests-", dir=temporary_root) as directory:
         scratch = pathlib.Path(directory).resolve()
-        command = [node, "--test", "relay.test.mjs"]
-        result = subprocess.run(
-            command,
-            cwd=INSTALLER,
-            env={**os.environ, "CERATOPS_RELAY_TEST_ROOT": str(scratch)},
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        if result.returncode:
-            raise SystemExit(
-                f"{command!r} exited {result.returncode}.\n"
-                f"stdout:\n{result.stdout or '[empty]'}\n"
-                f"stderr:\n{result.stderr or '[empty]'}"
-            )
-        print(result.stdout, end="")
-        test_claude_gateway(node, scratch / "success")
-        print("PASS: real Claude Code streamed the local model reply and saved its history.")
-        test_claude_gateway_failure(node, scratch / "failure")
-        print("PASS: the relay surfaced the local model rejection.")
+        for test in (
+            test_claude_gateway, test_claude_gateway_failure, test_pairing_lifecycle,
+            test_certificate_rotation, test_session_scope, test_permissions, test_disconnect,
+        ):
+            test(scratch / test.__name__)
+            print(f"PASS: {test.__name__}")
 
 
 if __name__ == "__main__":

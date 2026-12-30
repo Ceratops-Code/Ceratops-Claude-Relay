@@ -12,7 +12,7 @@ updates:
       update-types:
       - minor
       - patch
-- package-ecosystem: npm
+- package-ecosystem: uv
   directory: /installer
   target-branch: integ
   schedule:

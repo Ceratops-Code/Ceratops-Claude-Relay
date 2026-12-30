@@ -1,4 +1,5 @@
 node_modules/
+/installer/.venv/
 .keys/
 .tmp/
 .dist/

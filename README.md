@@ -7,7 +7,7 @@ access for Claude model requests.
 ## Install and pair
 
 1. Run `Ceratops-Claude-Relay-Setup-<version>.exe` on Windows x64. It installs
-   the Node.js runtime and the Android APK under Program Files. The installer
+   the Python relay and the Android APK under Program Files. The installer
    downloads Claude Code from Anthropic if needed.
 2. Sign in to Claude Code on the PC with `claude auth login`.
 3. Open **Ceratops Claude Relay** from the desktop. It selects the LAN address
@@ -42,21 +42,25 @@ relay replaces its certificate and pairing if the PC's IP address changes.
 The Ceratops SDLC declares the build order and prerequisites. The Windows
 installer consumes the signed Android APK produced by the Android build.
 
-- Build on Windows x64 with Node.js, npm and Inno Setup 6 on PATH.
+- Build on Windows x64 with uv and Inno Setup 6 on PATH. The installer
+  packages Python and the relay's locked dependencies.
 - Use JDK 17, Android SDK platform 36 and build tools 36.0.0. Set
-  `ANDROID_HOME` to the SDK directory. Use ADB for connected-phone checks.
+  `ANDROID_HOME` to the SDK directory. Use ADB and the Android emulator
+  for Android UI checks.
 - The release builder needs the project's Android signing credentials in
   Windows Credential Manager. Build tooling materializes the keystore in the
   allocated build directory during signing and deletes it afterward.
-- Run `uv run --project scripts --locked python -B scripts/run-tests.py` for
+- Run `uv run --project installer --locked python -B scripts/run-tests.py` for
   the complete PC relay test suite. The tests use temporary credentials.
   The model API fixture runs in Python on loopback. It sends scripted
   responses to the real Claude Code process without a Claude account,
   external model service, Android device or APK.
 
-The SDLC owns accepted artifacts and build receipts. The build removes Node
-download and Android compiler intermediates from its allocated temporary
-directory. npm owns the two project dependency directories, both ignored by Git.
+The SDLC owns accepted artifacts and build receipts. The Python builders
+remove packaging and Android compiler intermediates from the allocated
+temporary directory. The relay loads Windows TLS credentials through a
+temporary directory in the user's app data and removes the PEM files
+after the HTTPS server has loaded them.
 
 ## License
 
