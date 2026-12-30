@@ -11,7 +11,7 @@ $androidArtifacts = ($Artifacts | ConvertFrom-Json).'deliverables.packages.andro
 $AndroidApk = $androidArtifacts | Where-Object { $_ -like '*\Ceratops-Claude-Relay.apk' } | Select-Object -First 1
 if (!$AndroidApk) { throw 'The SDLC did not supply the accepted Android APK.' }
 $nodeVersion = '26.13.1'
-$nodeDigest = 'F5109DC868EC38703AD8F305E0ACECE717CB60D4889873F434017AF4E96CCCB'
+$nodeDigest = 'f5109dc868ec38703ad8f305e0aceece717cb60d4889873f434017af4e96cccb'
 $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 $compilerPath = if ($compiler) { $compiler.Source } else {
     Join-Path $env:LOCALAPPDATA 'Programs/Inno Setup 6/ISCC.exe'
