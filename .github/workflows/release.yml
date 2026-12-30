@@ -106,9 +106,6 @@ jobs:
           ):
               raise SystemExit("The installer was built with a different APK.")
 
-          immutable = json.loads(subprocess.check_output(["gh", "api", f"{api}/immutable-releases"]))
-          if immutable["enabled"] is not True:
-              raise SystemExit("Enable immutable releases before publishing an automatic update.")
           pages = json.loads(subprocess.check_output([
               "gh", "api", "--paginate", "--slurp", f"{api}/releases?per_page=100",
           ]))
@@ -171,6 +168,7 @@ jobs:
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write("draft=true\n")
               output.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
+              output.write(f"release_id={release['id']}\n")
           PY
       - name: Retain the check summary
         if: steps.files.outputs.draft == 'true'
@@ -186,6 +184,7 @@ jobs:
         if: steps.files.outputs.draft == 'true'
         env:
           TAG_EXISTS: ${{ steps.files.outputs.tag_exists }}
+          RELEASE_ID: ${{ steps.files.outputs.release_id }}
         shell: bash
         run: |
           tag="v$VERSION"
@@ -193,4 +192,5 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
           fi
           gh release upload "$tag" .ceratops/check_summary.json --clobber
-          gh release edit "$tag" --draft=false --latest
+          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true |
+            jq -er 'if .immutable and (.draft | not) then .html_url else error("GitHub did not publish an immutable release") end'
