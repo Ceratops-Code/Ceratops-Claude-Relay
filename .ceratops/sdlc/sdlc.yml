@@ -257,7 +257,7 @@ deliverables:
         build:
           requires:
             tools: [powershell, inno-setup, node, npm]
-          parameters: [version, artifact_directory, artifacts]
+          parameters: [version, artifact_directory]
           uses-artifacts: [deliverables.packages.android-apk]
           result-schema: ceratops-builder-output
           steps:
