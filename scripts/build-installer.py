@@ -27,6 +27,8 @@ def package_relay(scratch: pathlib.Path) -> pathlib.Path:
         "--specpath", str(scratch), "--hidden-import", "uvicorn.loops.asyncio",
         "--hidden-import", "uvicorn.protocols.http.h11_impl",
         "--hidden-import", "uvicorn.lifespan.off",
+        # win32cred imports this through its native extension when reading entries.
+        "--hidden-import", "win32timezone",
         "--recursive-copy-metadata", "claude-agent-sdk",
         "--copy-metadata", "cryptography",
         "--copy-metadata", "pywin32",
@@ -69,7 +71,7 @@ def build_installer(args: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory(prefix="_win-build-", dir=args.temporary_root) as work:
         bundle = package_relay(pathlib.Path(work))
         command = [
-            compiler, f"/DBuildVersion={args.version}", f"/DRelayBundle={bundle}",
+            compiler, f"/DRelayBundle={bundle}",
             f"/DAndroidApk={android[0]}", f"/O{args.artifact_directory}",
             str(INSTALLER / "Install-Relay.iss"),
         ]

@@ -248,8 +248,38 @@ deliverables:
       root-dir: installer
       additional-source-files: [LICENSE, scripts/build-installer.py]
       version:
-        file: installer/pyproject.toml
-        field: tool.ceratops.release-version
+        read:
+          - '{python}'
+          - -c
+          - |
+            import re
+            from pathlib import Path
+            source = Path("installer/Install-Relay.iss").read_text(encoding="utf-8")
+            version = re.search(r'^#define BuildVersion "(\d+\.\d+\.\d+)"$', source, re.MULTILINE)
+            if version is None:
+                raise SystemExit("The Windows installer version is missing.")
+            print(version[1])
+        write:
+          - '{python}'
+          - -c
+          - |
+            import re, sys
+            from pathlib import Path
+            path = Path("installer/Install-Relay.iss")
+            source = path.read_bytes()
+            version = sys.argv[1].encode("ascii")
+            if re.fullmatch(rb"\d+\.\d+\.\d+", version) is None:
+                raise SystemExit("The Windows installer version must be numeric semver.")
+            updated, count = re.subn(
+                rb'(?m)^#define BuildVersion "\d+\.\d+\.\d+"(?=\r?$)',
+                b'#define BuildVersion "' + version + b'"', source,
+            )
+            if count != 1:
+                raise SystemExit("Expected exactly one Windows installer version.")
+            if updated != source:
+                path.write_bytes(updated)
+          - '{version}'
+        files: [installer/Install-Relay.iss]
       build-after: [deliverables.packages.android-apk]
       artifact:
         type: windows-installer
