@@ -273,7 +273,7 @@ async def respond_to_permission(request: Request) -> JSONResponse:
 async def cancel_turn(request: Request) -> JSONResponse:
     state: RelayState = request.app.state.relay
     turn = state.turns.get(str(request.state.body.get("id")))
-    if turn is not None and turn.worker is not None and not turn.worker.done():
+    if turn is not None and turn.worker is not None and not turn.worker.done() and not turn.worker.cancelling():
         state.trace.event("turn.cancel.requested", request=request.state.sequence, turn_request=turn.request)
         turn.events.put_nowait({"type": "cancelled"})
         turn.events.put_nowait(None)
@@ -290,7 +290,7 @@ async def unpair_device(request: Request) -> JSONResponse:
         (state.directory / "device.sha256").unlink(missing_ok=True)
     state.device = None
     for turn in state.turns.values():
-        if turn.worker is not None and not turn.worker.done():
+        if turn.worker is not None and not turn.worker.done() and not turn.worker.cancelling():
             turn.events.put_nowait({"type": "cancelled"})
             turn.events.put_nowait(None)
             turn.worker.cancel()
@@ -341,15 +341,19 @@ async def stream_turn(request: Request) -> JSONResponse | StreamingResponse:
                 yield (json.dumps(event) + "\n").encode()
             finished = True
         finally:
-            if not turn.worker.done():
-                turn.worker.cancel()
-            # Starlette can cancel the streaming task after a disconnect. Let the
-            # worker reap the subprocess before releasing the busy session.
-            with suppress(asyncio.CancelledError):
-                await asyncio.shield(turn.worker)
-            state.turns.pop(session_id, None)
+            if turn.worker.done():
+                state.turns.pop(session_id, None)
+            else:
+                # The streaming task can be cancelled before the worker has
+                # reaped Claude. Keep this session busy until the worker exits.
+                turn.worker.add_done_callback(partial(state.turns.pop, session_id))
+                if not turn.worker.cancelling():
+                    turn.worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(turn.worker)
             turn.trace.event(
                 "turn.stream.closed", request=turn.request, finished=finished, events=sent,
+                worker_pending=not turn.worker.done(),
                 duration_ms=round((time.monotonic() - started) * 1000),
             )
 

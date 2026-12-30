@@ -66,6 +66,9 @@ async def scripted_turn(session, prompt, resume, events, ask, execution):
             (state / 'active').touch()
             await asyncio.Event().wait()
     finally:
+        if prompt == 'hang':
+            (state / 'active').unlink(missing_ok=True)
+            await asyncio.sleep(1.5)
         (state / 'idle').touch()
         events.put_nowait(None)
 
@@ -434,6 +437,12 @@ def test_disconnect(scratch: pathlib.Path) -> None:
         stream.close()
         connection.close()
         deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (state / "active").exists():
+            time.sleep(0.02)
+        assert not (state / "active").exists()
+        connection.request("POST", "/turn", command, headers)
+        response = connection.getresponse()
+        assert response.status == 409 and response.read()
         while time.monotonic() < deadline and not (state / "idle").exists():
             time.sleep(0.02)
         assert (state / "idle").exists(), "The relay did not cancel the disconnected worker."
