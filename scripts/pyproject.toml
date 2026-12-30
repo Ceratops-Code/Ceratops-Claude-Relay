@@ -19,6 +19,8 @@ select = ["E", "F", "I", "B", "S105", "S106", "S107", "S501", "S602", "S604", "S
 ignore = ["E501"]
 
 [tool.mypy]
+# The relay ships on Windows. CI also runs the platform-independent tests on Linux.
+platform = "win32"
 files = ["."]
 exclude = ["(^|/)\\.venv/"]
 ignore_missing_imports = true
