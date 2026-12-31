@@ -68,6 +68,7 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
+          import hashlib
           import json
           import os
           import re
@@ -99,9 +100,19 @@ jobs:
               artifact = artifacts[0]
               expected[artifact["path"]] = (f"sha256:{artifact['sha256']}", artifact["size"])
               receipts[kind] = receipt
-          emulator_check = "deliverables.packages.android-apk.actions.post-build-checks.check-groups.emulator"
-          if not any(item["id"] == emulator_check and item["status"] == "passed"
-                     for item in receipts["android-apk"]["artifactTests"]):
+          emulator_operation = "deliverables.packages.android-apk.actions.post-build-checks.check-groups.emulator"
+          # Ceratops derives receipt check IDs from the SDLC operation path.
+          emulator_check = "check-" + hashlib.sha256(emulator_operation.encode("utf-8")).hexdigest()[:24]
+          android_receipt = receipts["android-apk"]
+          apk = android_receipt["artifacts"][0]
+          if not any(
+              test["id"] == emulator_check and test["status"] == "passed"
+              and any(
+                  result["path"] == apk["path"] and result["sha256"] == apk["sha256"]
+                  for result in test["artifacts"]
+              )
+              for test in android_receipt["artifactTests"]
+          ):
               raise SystemExit("The signed APK has no passing emulator result in its build receipt.")
           android_name = f"Ceratops-Claude-Relay-{android_version}.apk"
           if set(expected) != {f"Ceratops-Claude-Relay-Setup-{version}.exe", android_name}:
