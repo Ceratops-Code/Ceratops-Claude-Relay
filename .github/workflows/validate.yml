@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
       # Begin generated repository steps
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -47,29 +49,186 @@ jobs:
         run: npm --prefix scripts ci
       - name: Install relay dependencies
         run: uv sync --project installer --locked
+      - name: Find reusable release checks
+        id: release_checks
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          # Results are reusable only for the same source inputs and measured runner.
+          # Ceratops-owned receipts record outcomes and are not inputs to these checks.
+          tracked = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD"]).split(b"\0")
+          tracked = [
+              entry for entry in tracked if entry
+              and not entry.split(b"\t", 1)[1].startswith(b".ceratops/build/")
+              and entry.split(b"\t", 1)[1] != b".ceratops/check_summary.json"
+          ]
+          workflow = hashlib.sha256(Path(".github/workflows/validate.yml").read_bytes()).hexdigest()
+          scope = {
+              "source_inputs": hashlib.sha256(b"\0".join(tracked)).hexdigest(),
+              "workflow": workflow,
+              "runner": os.environ["RUNNER_OS"],
+              "architecture": os.environ["RUNNER_ARCH"],
+              "image": os.environ.get("ImageVersion"),
+              "image_os": os.environ.get("ImageOS"),
+              "uv": subprocess.check_output(["uv", "--version"], text=True).strip(),
+              "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+              "npm": subprocess.check_output(["npm", "--version"], text=True).strip(),
+              "python": {
+                  project: subprocess.check_output([
+                      "uv", "run", "--project", project, "--locked", "python", "--version",
+                  ], text=True).strip() for project in ("scripts", "installer")
+              },
+          }
+          serialized = json.dumps(scope, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+          digest = hashlib.sha256(serialized.encode()).hexdigest()
+          short_names = ("tests", "source-npm-markdown-lint", "source-ruff", "source-mypy", "source-actionlint")
+          check_ids = {"repository.actions.pre-build-checks.check-groups." + name for name in short_names}
+          reused = False
+          if scope["image"] and scope["image_os"]:
+              ancestors = set(subprocess.check_output(["git", "tag", "--merged", "HEAD"], text=True).splitlines())
+              api = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
+              pages = json.loads(subprocess.check_output([
+                  "gh", "api", "--paginate", "--slurp", f"{api}?per_page=100",
+              ]))
+              for release in sorted((item for page in pages for item in page),
+                                    key=lambda item: item["published_at"] or "", reverse=True):
+                  if (release["tag_name"] not in ancestors or not release["immutable"]
+                          or release["draft"] or release["prerelease"]):
+                      continue
+                  assets = [
+                      row for row in release["assets"] if row["name"] == "check_summary.json"
+                      and row["state"] == "uploaded" and 0 < row["size"] <= 16 * 1024**2
+                  ]
+                  if len(assets) != 1:
+                      continue
+                  summary = json.loads(subprocess.check_output([
+                      "gh", "api", "-H", "Accept: application/octet-stream", f"{api}/assets/{assets[0]['id']}",
+                  ]))
+                  if (summary.get("schema") != "ceratops-check-summary.v1"
+                          or summary.get("inputGroups", {}).get(digest) != scope):
+                      continue
+                  checks = summary.get("checks", [])
+                  if (
+                      len(checks) == len(check_ids) and {row.get("id") for row in checks} == check_ids
+                      and all(row.get("kind") == "repository-check" and row.get("status") == "passed"
+                              and row.get("qualificationLevel") == "final" and row.get("reusable") is True
+                              and row.get("inputs_digest") == row.get("inputGroup") == digest
+                              and row.get("check_version") == workflow and row.get("result_id")
+                              and row.get("candidate_id") and type(row.get("completed_ns")) is int for row in checks)
+                  ):
+                      Path(".ceratops/check_summary.json").write_text(json.dumps(summary) + "\n", encoding="utf-8")
+                      print(f"Reused matching final checks from {release['tag_name']}.")
+                      reused = True
+                      break
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"reused={str(reused).lower()}\n")
+              output.write(f"scope={serialized}\n")
+              output.write(f"digest={digest}\n")
+          PY
       - name: Relay tests
+        id: relay_tests
+        if: steps.release_checks.outputs.reused != 'true'
         run: uv run --project installer --locked python -B scripts/run-tests.py
       - name: source-npm-markdown-lint
+        id: markdown
+        if: steps.release_checks.outputs.reused != 'true'
         shell: bash
         working-directory: "."
         run: |
           npm --prefix scripts run lint:markdown 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
       - name: source-ruff
+        id: ruff
+        if: steps.release_checks.outputs.reused != 'true'
         shell: bash
         working-directory: "."
         run: |
           uv run --project scripts --locked python -m ruff check . --config scripts/pyproject.toml 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
       - name: source-mypy
+        id: mypy
+        if: steps.release_checks.outputs.reused != 'true'
         shell: bash
         working-directory: "."
         run: |
           uv run --project scripts --locked python -m mypy --config-file scripts/pyproject.toml 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
       - name: source-actionlint
+        id: actionlint
+        if: steps.release_checks.outputs.reused != 'true'
         shell: bash
         working-directory: "."
         run: |
           uv run --project scripts --locked python scripts/run-actionlint.py 2>&1 | tee -a "$RUNNER_TEMP/repository-validation.log"
       # End generated repository steps
+
+      - name: Record the Ubuntu release checks
+        if: github.event_name == 'workflow_dispatch' && steps.release_checks.outputs.reused != 'true'
+        shell: bash
+        env:
+          RELEASE_SCOPE: ${{ steps.release_checks.outputs.scope }}
+          RELEASE_INPUTS_DIGEST: ${{ steps.release_checks.outputs.digest }}
+          RELAY_TESTS: ${{ steps.relay_tests.outcome }}
+          MARKDOWN: ${{ steps.markdown.outcome }}
+          RUFF: ${{ steps.ruff.outcome }}
+          MYPY: ${{ steps.mypy.outcome }}
+          ACTIONLINT: ${{ steps.actionlint.outcome }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import time
+          from pathlib import Path
+
+          scope = json.loads(os.environ["RELEASE_SCOPE"])
+          digest = os.environ["RELEASE_INPUTS_DIGEST"]
+          outcomes = {
+              "tests": "RELAY_TESTS", "source-npm-markdown-lint": "MARKDOWN", "source-ruff": "RUFF",
+              "source-mypy": "MYPY", "source-actionlint": "ACTIONLINT",
+          }
+          if any(os.environ[name] != "success" for name in outcomes.values()):
+              raise SystemExit("The Ubuntu job is missing a passing repository check.")
+          job = f"{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:{os.environ['GITHUB_JOB']}"
+          completed = time.time_ns()
+          checks = [
+              {
+                  "id": f"repository.actions.pre-build-checks.check-groups.{name}",
+                  "kind": "repository-check",
+                  "status": "passed",
+                  "required": True,
+                  "reusable": bool(scope["image"] and scope["image_os"]),
+                  "qualificationLevel": "final",
+                  "candidate_id": os.environ["GITHUB_SHA"],
+                  "result_id": f"actions:{job}:{name}",
+                  "check_version": scope["workflow"],
+                  "inputGroup": digest,
+                  "inputs_digest": digest,
+                  "completed_ns": completed,
+                  "children": [],
+              }
+              for name in outcomes
+          ]
+          summary = {"schema": "ceratops-check-summary.v1", "inputGroups": {digest: scope},
+                     "checkGroups": {}, "checks": checks}
+          Path(".ceratops/check_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Retain the release check summary
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-check-summary
+          path: .ceratops/check_summary.json
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 7
 
       - name: Set up Node.js for Renovate configuration checks
         id: renovate_node

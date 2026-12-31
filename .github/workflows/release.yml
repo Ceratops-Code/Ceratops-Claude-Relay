@@ -58,11 +58,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Match staged installers and record the Ubuntu checks
+      - name: Download the accepted release check summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-check-summary
+          path: .ceratops
+      - name: Match staged installers to their accepted builds
         id: files
         shell: bash
         run: |
           python - <<'PY'
+          import hashlib
           import json
           import os
           import re
@@ -74,8 +80,10 @@ jobs:
           repository = os.environ["GH_REPO"]
           api = f"repos/{repository}"
           commit = os.environ["GITHUB_SHA"]
-          run = os.environ["GITHUB_RUN_ID"]
           tag = f"v{version}"
+          summary = json.loads(Path(".ceratops/check_summary.json").read_text(encoding="utf-8"))
+          if summary.get("schema") != "ceratops-check-summary.v1" or not summary.get("checks"):
+              raise SystemExit("The Ubuntu job did not provide its accepted Ceratops check summary.")
           windows_source = Path("installer/Install-Relay.iss").read_text(encoding="utf-8")
           if not re.search(rf'^#define BuildVersion "{re.escape(version)}"$', windows_source, re.MULTILINE):
               raise SystemExit("The release version must equal the Windows source version.")
@@ -92,6 +100,20 @@ jobs:
               artifact = artifacts[0]
               expected[artifact["path"]] = (f"sha256:{artifact['sha256']}", artifact["size"])
               receipts[kind] = receipt
+          emulator_operation = "deliverables.packages.android-apk.actions.post-build-checks.check-groups.emulator"
+          # Ceratops derives receipt check IDs from the SDLC operation path.
+          emulator_check = "check-" + hashlib.sha256(emulator_operation.encode("utf-8")).hexdigest()[:24]
+          android_receipt = receipts["android-apk"]
+          apk = android_receipt["artifacts"][0]
+          if not any(
+              test["id"] == emulator_check and test["status"] == "passed"
+              and any(
+                  result["path"] == apk["path"] and result["sha256"] == apk["sha256"]
+                  for result in test["artifacts"]
+              )
+              for test in android_receipt["artifactTests"]
+          ):
+              raise SystemExit("The signed APK has no passing emulator result in its build receipt.")
           android_name = f"Ceratops-Claude-Relay-{android_version}.apk"
           if set(expected) != {f"Ceratops-Claude-Relay-Setup-{version}.exe", android_name}:
               raise SystemExit("The build receipts do not name the release installer and APK.")
@@ -139,52 +161,14 @@ jobs:
               print(release["html_url"])
               raise SystemExit(0)
 
-          jobs = json.loads(subprocess.check_output([
-              "gh", "api", f"{api}/actions/runs/{run}/jobs?per_page=100",
-          ]))["jobs"]
-          qualified = [
-              job for job in jobs
-              if job["name"].endswith("/ validate-repository") and job["conclusion"] == "success"
-          ]
-          if len(qualified) != 1:
-              raise SystemExit("Actions did not report a successful Ubuntu repository check job.")
-          job = qualified[0]
-          passed = [
-              step for step in job["steps"] if step["conclusion"] == "success"
-          ]
-          required = {"Relay tests", "source-npm-markdown-lint", "source-ruff", "source-mypy", "source-actionlint"}
-          if not required <= {step["name"] for step in passed}:
-              raise SystemExit("The Ubuntu job is missing a passing repository check.")
-          summary = {
-              "schema": "ceratops-relay-release-checks.v1",
-              "source_commit": commit,
-              "version": version,
-              "checks": [step for step in passed if step["name"] in required],
-              "job_url": job["html_url"],
-              "platform": "ubuntu",
-              "assets": {name: {"digest": info[0], "size": info[1]} for name, info in expected.items()},
-          }
-          Path(".ceratops/check_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               output.write("draft=true\n")
               output.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
-              output.write(f"release_id={release['id']}\n")
           PY
-      - name: Retain the check summary
-        if: steps.files.outputs.draft == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-check-summary
-          path: .ceratops/check_summary.json
-          if-no-files-found: error
-          include-hidden-files: true
-          overwrite: true
-          retention-days: 7
       - name: Publish the tested draft
         if: steps.files.outputs.draft == 'true'
         env:
           TAG_EXISTS: ${{ steps.files.outputs.tag_exists }}
-          RELEASE_ID: ${{ steps.files.outputs.release_id }}
         shell: bash
         run: |
           tag="v$VERSION"
@@ -192,5 +176,7 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
           fi
           gh release upload "$tag" .ceratops/check_summary.json --clobber
-          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true |
-            jq -er 'if .immutable and (.draft | not) then .html_url else error("GitHub did not publish an immutable release") end'
+          gh release edit "$tag" --draft=false --latest
+      - name: Check the immutable release attestation
+        shell: bash
+        run: gh release verify "v$VERSION"

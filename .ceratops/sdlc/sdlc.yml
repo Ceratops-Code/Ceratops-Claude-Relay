@@ -20,6 +20,9 @@ repository:
     emulator:
       executable: emulator.exe
       platforms: [windows]
+    avdmanager:
+      executable: avdmanager.bat
+      platforms: [windows]
     claude-code:
       executable: claude
     inno-setup:
@@ -236,7 +239,7 @@ deliverables:
             tests:
               requires:
                 tools: []
-              no-op: Android UI checks require the APK and run in the Android emulator after building.
+              no-op: The emulator check consumes the signed APK after the build.
         build:
           requires:
             tools: [uv, jdk, android-sdk]
@@ -244,6 +247,25 @@ deliverables:
           result-schema: ceratops-builder-output
           steps:
             - run: [uv, run, --project, installer, --locked, python, -B, scripts/build-apk.py, --version, '{version}', --artifact-directory, '{artifact_directory}', --temporary-root, '{temporary_root}', --build-receipt, '{build_receipt}']
+        post-build-checks:
+          check-groups:
+            emulator:
+              requires:
+                tools: [uv, jdk, adb, emulator, avdmanager]
+              steps:
+                - run:
+                    - uv
+                    - run
+                    - --project
+                    - installer
+                    - --locked
+                    - python
+                    - -B
+                    - scripts/test-android-apk.py
+                    - --artifacts
+                    - '{artifacts}'
+                    - --temporary-root
+                    - '{temporary_root}'
     windows-installer:
       root-dir: installer
       additional-source-files: [LICENSE, scripts/build-installer.py]
@@ -340,16 +362,25 @@ deliverables:
                 - -c
                 - |
                   import sys
-                  import win32event, win32process
+                  import pywintypes, win32con, win32event, win32process
                   from win32com.shell import shell, shellcon
-                  flags = "/VERYSILENT /NORESTART /RESTARTRELAY /SP-"
+                  try:
+                      relay = win32event.OpenMutex(win32con.SYNCHRONIZE, False, r"Local\CeratopsClaudeRelay")
+                  except pywintypes.error as error:
+                      if error.winerror != 2:
+                          raise
+                  else:
+                      relay.Close()
+                      raise SystemExit("Exit Ceratops Claude Relay from the Windows tray before deploying.")
+                  flags = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTRELAY /SP-"
                   launch = shell.ShellExecuteEx(
                       fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | shellcon.SEE_MASK_FLAG_DDEWAIT,
                       lpVerb="open", lpFile=sys.argv[1], lpParameters=flags, nShow=1,
                   )
                   process = launch["hProcess"]
                   try:
-                      win32event.WaitForSingleObject(process, win32event.INFINITE)
+                      if win32event.WaitForSingleObject(process, 300000) == win32event.WAIT_TIMEOUT:
+                          raise SystemExit("%s %s is still running after five minutes. Finish or close Setup before retrying. stdout: [none]; stderr: [none]" % (sys.argv[1], flags))
                       code = win32process.GetExitCodeProcess(process)
                   finally:
                       process.Close()
