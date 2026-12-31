@@ -37,6 +37,11 @@ HOST = "127.0.0.1"
 PROMPT = "Confirm the local API test."
 REPLY = "Reply from the local model fixture."
 REJECTION = "The local model fixture rejected this request."
+APPROVAL_SEED = "Create an emulator test session"
+APPROVAL_FOLLOWUP = "Continue the emulator test with approval"
+APPROVAL_REPLY = "The emulator approval completed."
+APPROVAL_MARKER = "The Android app approved this fixture write."
+APPROVAL_TOOL_ID = "toolu_01CeratopsEmulatorTest"
 
 # The test supplies an isolated SDK environment and can stop the relay by
 # closing stdin; the production entry point has neither test behavior.
@@ -88,9 +93,14 @@ if os.environ.get('CERATOPS_TEST_TRACE'):
 # Close active requests and SDK subprocesses before releasing the fixture paths.
 stop = threading.Event()
 threading.Thread(target=lambda: (sys.stdin.read(), stop.set()), daemon=True).start()
+approval = os.environ.get('CERATOPS_TEST_APPROVAL') == '1'
 asyncio.run(start_relay(
     host='127.0.0.1', projects=[project], port=0, directory=state,
-    execution={'cli_path': None, 'env': dict(os.environ), 'setting_sources': [], 'tools': []},
+    execution={
+        'cli_path': None, 'env': dict(os.environ),
+        'setting_sources': ['user'] if approval else [],
+        'tools': ['Write'] if approval else [],
+    },
     provider=provider, show=lambda pairing: print(json.dumps(pairing), flush=True),
     clock=lambda: time.monotonic() + (301 if (state / 'expire').exists() else 0),
     trace=trace,
@@ -124,7 +134,42 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                 response = {"type": "error", "error": {"type": "invalid_request_error", "message": REJECTION}}
             else:
                 status = 200
-                block = {"type": "text", "text": REPLY}
+                block: dict[str, Any] = {"type": "text", "text": REPLY}
+                start: dict[str, Any] = {"type": "text", "text": ""}
+                delta: dict[str, Any] = {"type": "text_delta", "text": REPLY}
+                stop_reason = "end_turn"
+                approval_file = fixture.get("approval_file")
+                if approval_file is not None:
+                    messages = request["messages"]
+                    result = next(
+                        (segment for entry in messages if isinstance(entry.get("content"), list)
+                         for segment in entry["content"] if isinstance(segment, dict)
+                         and segment.get("type") == "tool_result" and segment.get("tool_use_id") == APPROVAL_TOOL_ID),
+                        None,
+                    )
+                    if result is not None:
+                        approved = (
+                            not result.get("is_error") and approval_file.is_file()
+                            and approval_file.read_text(encoding="utf-8") == APPROVAL_MARKER
+                        )
+                        reply = APPROVAL_REPLY if approved else "The fixture write did not run."
+                        block["text"] = delta["text"] = reply
+                    else:
+                        transcript = json.dumps(messages)
+                        if APPROVAL_FOLLOWUP in transcript:
+                            can_continue = (
+                                APPROVAL_SEED in transcript and REPLY in transcript
+                                and any(tool.get("name") == "Write" for tool in request.get("tools", []))
+                            )
+                            if can_continue:
+                                fixture["continued"] = True
+                                tool_input = {"file_path": str(approval_file), "content": APPROVAL_MARKER}
+                                start = {"type": "tool_use", "id": APPROVAL_TOOL_ID, "name": "Write", "input": {}}
+                                block = {**start, "input": tool_input}
+                                delta = {"type": "input_json_delta", "partial_json": json.dumps(tool_input)}
+                                stop_reason = "tool_use"
+                            else:
+                                block["text"] = delta["text"] = "The resumed turn lacks its history or the Write tool."
                 usage = {"input_tokens": 8, "output_tokens": 6}
                 message = {
                     "id": "msg_local_fixture",
@@ -132,7 +177,7 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                     "role": "assistant",
                     "model": request["model"],
                     "content": [block],
-                    "stop_reason": "end_turn",
+                    "stop_reason": stop_reason,
                     "stop_sequence": None,
                     "usage": usage,
                 }
@@ -151,17 +196,17 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                         {
                             "type": "content_block_start",
                             "index": 0,
-                            "content_block": {"type": "text", "text": ""},
+                            "content_block": start,
                         },
                         {
                             "type": "content_block_delta",
                             "index": 0,
-                            "delta": {"type": "text_delta", "text": REPLY},
+                            "delta": delta,
                         },
                         {"type": "content_block_stop", "index": 0},
                         {
                             "type": "message_delta",
-                            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                            "delta": {"stop_reason": stop_reason, "stop_sequence": None},
                             "usage": {"output_tokens": 6},
                         },
                         {"type": "message_stop"},
@@ -182,6 +227,7 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
 def start_test_relay(
     scratch: pathlib.Path, *, reject: bool = False,
     provision: bool = True, scripted: bool = False, trace_enabled: bool = False,
+    approval: bool = False,
 ) -> Iterator[tuple[http.client.HTTPSConnection, dict[str, str], pathlib.Path, dict[str, Any]]]:
     """Start the relay on loopback and optionally pair the test HTTPS client."""
     scratch.mkdir(exist_ok=True)
@@ -191,6 +237,11 @@ def start_test_relay(
     config.mkdir(exist_ok=True)
     state = scratch / "relay"
     fixture: dict[str, Any] = {"key": uuid.uuid4().hex, "requests": [], "reject": reject}
+    if approval:
+        fixture["approval_file"] = project / "approved-note.txt"
+        (config / "settings.json").write_text(
+            json.dumps({"permissions": {"ask": ["Write"]}}), encoding="utf-8",
+        )
     with ThreadingHTTPServer((HOST, 0), MockGatewayHandler) as gateway:
         vars(gateway)["fixture"] = fixture
         gateway_thread = threading.Thread(target=gateway.serve_forever, daemon=True)
@@ -212,6 +263,7 @@ def start_test_relay(
             NO_PROXY=HOST,
             CERATOPS_TEST_PROJECT=str(project),
             CERATOPS_TEST_STATE=str(state),
+            CERATOPS_TEST_APPROVAL="1" if approval else "0",
         )
         if scripted:
             environment["CERATOPS_TEST_SCRIPTED_TURN"] = "1"

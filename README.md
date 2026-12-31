@@ -78,8 +78,9 @@ installer consumes the signed Android APK produced by the Android build.
 - Build on Windows x64 with uv and Inno Setup 6 on PATH. The installer
   packages Python and the relay's locked dependencies.
 - Use JDK 17, Android SDK platform 36 and build tools 36.0.0. Set
-  `ANDROID_HOME` to the SDK directory. Use ADB and the Android emulator
-  for Android UI checks.
+  `ANDROID_HOME` to the SDK directory. Put ADB, the emulator and Android
+  command-line tools on PATH. Install `system-images;android-36;default;x86_64`
+  and enable hardware acceleration for the emulator.
 - The release builder needs the project's Android signing credentials in
   Windows Credential Manager. Build tooling materializes the keystore in the
   allocated build directory during signing and deletes it afterward.
@@ -88,6 +89,12 @@ installer consumes the signed Android APK produced by the Android build.
   The model API fixture runs in Python on loopback. It sends scripted
   responses to the real Claude Code process without a Claude account,
   external model service, Android device or APK.
+- The APK build runs `scripts/test-android-apk.py` through its SDLC
+  post-build gate. The test uses the signed APK on a fresh emulator and
+  checks QR pairing, session continuation, and a real Claude Code approval
+  through the loopback model fixture. The build receipt records the result.
+  The test owns its AVD, camera frame, and fixture data under
+  the SDLC temporary root and removes them after stopping the emulator.
 
 The SDLC owns accepted artifacts and build receipts. The Python builders
 remove packaging and Android compiler intermediates from the allocated
@@ -106,7 +113,8 @@ installer and signed Android APK in a GitHub draft for the Windows version.
 Confirm **Enable release immutability** in the repository settings and use
 the exact source commit as the draft target. Run **Release** from
 `main` with that commit and version. The workflow checks the repository
-on Ubuntu and matches both staged files to their build receipts before it
+on Ubuntu, requires the APK's passing emulator result, and matches both
+staged files to their build receipts before it
 publishes the release with the Ceratops check summary. It reuses final checks
 when the tracked source, workflow, and measured Ubuntu toolchain match, then
 checks the immutable release attestation after publishing.

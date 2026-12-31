@@ -20,6 +20,9 @@ repository:
     emulator:
       executable: emulator.exe
       platforms: [windows]
+    avdmanager:
+      executable: avdmanager.bat
+      platforms: [windows]
     claude-code:
       executable: claude
     inno-setup:
@@ -236,7 +239,7 @@ deliverables:
             tests:
               requires:
                 tools: []
-              no-op: Android UI checks require the APK and run in the Android emulator after building.
+              no-op: The emulator check consumes the signed APK after the build.
         build:
           requires:
             tools: [uv, jdk, android-sdk]
@@ -244,6 +247,26 @@ deliverables:
           result-schema: ceratops-builder-output
           steps:
             - run: [uv, run, --project, installer, --locked, python, -B, scripts/build-apk.py, --version, '{version}', --artifact-directory, '{artifact_directory}', --temporary-root, '{temporary_root}', --build-receipt, '{build_receipt}']
+        post-build-checks:
+          check-groups:
+            emulator:
+              requires:
+                tools: [uv, jdk, adb, emulator, avdmanager]
+              uses-artifacts: [deliverables.packages.android-apk]
+              steps:
+                - run:
+                    - uv
+                    - run
+                    - --project
+                    - installer
+                    - --locked
+                    - python
+                    - -B
+                    - scripts/test-android-apk.py
+                    - --artifacts
+                    - '{artifacts}'
+                    - --temporary-root
+                    - '{temporary_root}'
     windows-installer:
       root-dir: installer
       additional-source-files: [LICENSE, scripts/build-installer.py]
