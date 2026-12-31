@@ -3,7 +3,7 @@ name: Validate
 on:
   workflow_call:
   pull_request:
-    branches: [main, integ]
+    branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
@@ -26,9 +26,8 @@ jobs:
   repository-checks:
     name: validate-repository
     if: >-
-      (github.base_ref == 'integ' ||
-      (github.base_ref == 'main' && github.head_ref == 'integ' &&
-      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.head_ref == 'integ' && github.event.pull_request.head.repo.full_name == github.repository &&
       !contains(fromJSON('["dependabot","dependabot[bot]","renovate","renovate[bot]"]'), github.event.pull_request.user.login)
     runs-on: ubuntu-latest
     timeout-minutes: 90
