@@ -340,16 +340,25 @@ deliverables:
                 - -c
                 - |
                   import sys
-                  import win32event, win32process
+                  import pywintypes, win32con, win32event, win32process
                   from win32com.shell import shell, shellcon
-                  flags = "/VERYSILENT /NORESTART /RESTARTRELAY /SP-"
+                  try:
+                      relay = win32event.OpenMutex(win32con.SYNCHRONIZE, False, r"Local\CeratopsClaudeRelay")
+                  except pywintypes.error as error:
+                      if error.winerror != 2:
+                          raise
+                  else:
+                      relay.Close()
+                      raise SystemExit("Exit Ceratops Claude Relay from the Windows tray before deploying.")
+                  flags = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTRELAY /SP-"
                   launch = shell.ShellExecuteEx(
                       fMask=shellcon.SEE_MASK_NOCLOSEPROCESS | shellcon.SEE_MASK_FLAG_DDEWAIT,
                       lpVerb="open", lpFile=sys.argv[1], lpParameters=flags, nShow=1,
                   )
                   process = launch["hProcess"]
                   try:
-                      win32event.WaitForSingleObject(process, win32event.INFINITE)
+                      if win32event.WaitForSingleObject(process, 300000) == win32event.WAIT_TIMEOUT:
+                          raise SystemExit("%s %s is still running after five minutes. Finish or close Setup before retrying. stdout: [none]; stderr: [none]" % (sys.argv[1], flags))
                       code = win32process.GetExitCodeProcess(process)
                   finally:
                       process.Close()

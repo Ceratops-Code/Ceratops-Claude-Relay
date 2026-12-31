@@ -95,6 +95,10 @@ temporary directory. The relay loads Windows TLS credentials through a
 temporary directory in the user's app data and removes the PEM files
 after the HTTPS server has loaded them.
 
+Before running the SDLC Windows deployment, exit the existing relay from its
+tray menu. The deployment checks that the relay has exited before starting
+Setup and waits up to five minutes for Setup to finish.
+
 ## Publish a release
 
 After the release source reaches GitHub `main`, stage the accepted Windows
@@ -103,7 +107,9 @@ Confirm **Enable release immutability** in the repository settings and use
 the exact source commit as the draft target. Run **Release** from
 `main` with that commit and version. The workflow checks the repository
 on Ubuntu and matches both staged files to their build receipts before it
-publishes the release with the check summary.
+publishes the release with the Ceratops check summary. It reuses final checks
+when the tracked source, workflow, and measured Ubuntu toolchain match, then
+checks the immutable release attestation after publishing.
 
 ## License
 
