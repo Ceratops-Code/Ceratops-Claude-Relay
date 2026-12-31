@@ -252,7 +252,6 @@ deliverables:
             emulator:
               requires:
                 tools: [uv, jdk, adb, emulator, avdmanager]
-              uses-artifacts: [deliverables.packages.android-apk]
               steps:
                 - run:
                     - uv
