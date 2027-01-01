@@ -26,6 +26,7 @@ Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no
+SetupIconFile=relay.ico
 UninstallDisplayIcon={app}\Ceratops-Claude-Relay.exe
 
 [Files]
@@ -41,8 +42,8 @@ Type: files; Name: "{app}\Node-LICENSE.txt"
 Type: filesandordirs; Name: "{app}\node_modules"
 
 [Icons]
-Name: "{commondesktop}\{#AppName}"; Filename: "{sys}\cmd.exe"; Parameters: "/d /k """"{app}\Ceratops-Claude-Relay.exe"""""; WorkingDir: "{userdocs}"
-Name: "{commonprograms}\{#AppName}\{#AppName}"; Filename: "{sys}\cmd.exe"; Parameters: "/d /k """"{app}\Ceratops-Claude-Relay.exe"""""; WorkingDir: "{userdocs}"
+Name: "{commondesktop}\{#AppName}"; Filename: "{sys}\cmd.exe"; Parameters: "/d /k """"{app}\Ceratops-Claude-Relay.exe"""""; WorkingDir: "{userdocs}"; IconFilename: "{app}\Ceratops-Claude-Relay.exe"
+Name: "{commonprograms}\{#AppName}\{#AppName}"; Filename: "{sys}\cmd.exe"; Parameters: "/d /k """"{app}\Ceratops-Claude-Relay.exe"""""; WorkingDir: "{userdocs}"; IconFilename: "{app}\Ceratops-Claude-Relay.exe"
 Name: "{commonprograms}\{#AppName}\Android APK"; Filename: "{win}\explorer.exe"; Parameters: "/select,""{app}\Ceratops-Claude-Relay.apk"""
 
 [Run]
