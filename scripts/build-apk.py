@@ -85,9 +85,11 @@ def build_apk(args: argparse.Namespace) -> None:
         classes = scratch / "classes"
         classes.mkdir()
         app_jar = scratch / "app.jar"
+        compiled_resources = scratch / "resources.zip"
         base = scratch / "base.apk"
         aligned = scratch / "aligned.apk"
         signed = scratch / filename
+        aapt = str(tools / "aapt2.exe")
         commands = [
             ["javac", "--release", "8", "-encoding", "UTF-8",
              "-cp", os.pathsep.join((str(android_jar), str(zxing_jar))),
@@ -96,9 +98,10 @@ def build_apk(args: argparse.Namespace) -> None:
             ["java", "-cp", str(tools / "lib" / "d8.jar"), "com.android.tools.r8.D8",
              "--min-api", "26", "--lib", str(android_jar), "--output", str(scratch),
              str(app_jar), str(zxing_jar)],
-            [str(tools / "aapt2.exe"), "link", "-I", str(android_jar),
+            [aapt, "compile", "--dir", str(ANDROID / "res"), "-o", str(compiled_resources)],
+            [aapt, "link", "-I", str(android_jar),
              "--manifest", str(ANDROID / "AndroidManifest.xml"), "--version-name", args.version,
-             "--version-code", str(version_code), "-o", str(base)],
+             "--version-code", str(version_code), "-o", str(base), str(compiled_resources)],
         ]
         for command in commands:
             result = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
