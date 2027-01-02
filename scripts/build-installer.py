@@ -21,8 +21,10 @@ APP_NAME = "Ceratops-Claude-Relay"
 def package_relay(scratch: pathlib.Path) -> pathlib.Path:
     """Build a one-folder executable so the installed runtime has a stable path."""
     output = scratch / "frozen"
+    icon = INSTALLER / "relay.ico"
     command = [
         sys.executable, "-m", "PyInstaller", "--onedir", "--noconfirm",
+        "--icon", str(icon), "--add-data", f"{icon}:.",
         "--name", APP_NAME, "--distpath", str(output), "--workpath", str(scratch / "work"),
         "--specpath", str(scratch), "--hidden-import", "uvicorn.loops.asyncio",
         "--hidden-import", "uvicorn.protocols.http.h11_impl",

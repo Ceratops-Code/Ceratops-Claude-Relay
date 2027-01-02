@@ -48,6 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      attestations: read
       contents: write
     env:
       GH_REPO: ${{ github.repository }}
@@ -179,4 +180,28 @@ jobs:
           gh release edit "$tag" --draft=false --latest
       - name: Check the immutable release attestation
         shell: bash
-        run: gh release verify "v$VERSION"
+        timeout-minutes: 3
+        run: |
+          tag="v$VERSION"
+          # GitHub can take up to two minutes to expose a new release's attestation.
+          for attempt in {1..13}; do
+            if response="$(
+              gh release verify "$tag" 2>&1
+            )"; then
+              printf '%s\n' "$response"
+              exit 0
+            fi
+            case "$response" in
+              "no attestations for tag $tag ("*|"no attestations found for release $tag in "*) ;;
+              *)
+                printf '%s\n' "$response" >&2
+                exit 1
+                ;;
+            esac
+            if (( attempt == 13 )); then
+              printf '%s\n' "$response" >&2
+              exit 1
+            fi
+            echo "Waiting 10 seconds for GitHub's attestation for $tag."
+            sleep 10
+          done

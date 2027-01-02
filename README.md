@@ -98,7 +98,12 @@ installer consumes the signed Android APK produced by the Android build.
 
 The SDLC owns accepted artifacts and build receipts. The Python builders
 remove packaging and Android compiler intermediates from the allocated
-temporary directory. The relay loads Windows TLS credentials through a
+temporary directory. The Android builder compiles the launcher artwork
+into `resources.zip` there. The Windows builder embeds `installer/relay.ico`
+in the relay executable and stages a copy in `_internal` for the tray.
+Setup owns the installed copy and removes it on uninstall.
+
+The relay loads Windows TLS credentials through a
 temporary directory in the user's app data and removes the PEM files
 after the HTTPS server has loaded them.
 

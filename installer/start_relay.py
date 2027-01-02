@@ -59,7 +59,12 @@ def start_tray(trace: RelayTrace, stop: threading.Event, updates: RelayUpdates) 
         ("Exit relay", stop.set),
     ]
     # The native window and menu are both created by the library's tray thread.
-    tray = LightPyTray(tooltip=APP_NAME, menu_items=menu, quit_button=(None, None))
+    tray = LightPyTray(
+        icon_path=str(pathlib.Path(__file__).with_name("relay.ico")),
+        tooltip=APP_NAME,
+        menu_items=menu,
+        quit_button=(None, None),
+    )
     notify = partial(tray.show_balloon, APP_NAME, no_sound=True)
     tray.start()
     threading.Thread(target=updates.run, args=(notify,), name="relay-updates", daemon=True).start()
