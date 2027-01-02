@@ -183,34 +183,25 @@ jobs:
         timeout-minutes: 3
         run: |
           tag="v$VERSION"
-          tag_sha="$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')"
-          if [[ ! "$tag_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::GitHub returned an invalid object ID for $tag."
-            exit 1
-          fi
-          endpoint="repos/$GH_REPO/attestations/sha1:$tag_sha?predicate_type=release&per_page=100"
-          # Another release can share the same Git object. Wait for this tag's attestation.
-          select_tag='any(.attestations[]; .initiator == "github" and
-            (.bundle.dsseEnvelope.payload | @base64d | fromjson | .predicate.tag) == "'"$tag"'")'
+          # GitHub can take up to two minutes to expose a new release's attestation.
           for attempt in {1..13}; do
-            if response="$(gh api --include "$endpoint" --jq "$select_tag" 2>&1)"; then
-              case "${response##*$'\n'}" in
-                true) break ;;
-                false) ;;
-                *)
-                  echo "::error::Unexpected attestation response for $tag."
-                  exit 1
-                  ;;
-              esac
-            elif [[ "${response%%$'\n'*}" != HTTP/*" 404 "* ]]; then
-              printf '%s\n' "${response##*$'\n'}" >&2
-              exit 1
+            if response="$(
+              gh release verify "$tag" 2>&1
+            )"; then
+              printf '%s\n' "$response"
+              exit 0
             fi
+            case "$response" in
+              "no attestations for tag $tag ("*|"no attestations found for release $tag in "*) ;;
+              *)
+                printf '%s\n' "$response" >&2
+                exit 1
+                ;;
+            esac
             if (( attempt == 13 )); then
-              echo "::error::GitHub did not make the attestation for $tag available after 12 waits."
+              printf '%s\n' "$response" >&2
               exit 1
             fi
             echo "Waiting 10 seconds for GitHub's attestation for $tag."
             sleep 10
           done
-          gh release verify "$tag"
